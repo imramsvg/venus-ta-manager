@@ -1,1 +1,1 @@
-{"version":"pwa-v12","released":"2026-12-05","notes":"v12: languages, splash, welcome, profile photo, dark mode, forced update, photo compression, OCR fix"}
+{"version":"pwa-v13","released":"2026-12-05","notes":"v13: device login (invite link -> per-phone token), app PIN for admin roles, trip Start/End fix, offline Start, server EV rate, approved-only advance balance"}

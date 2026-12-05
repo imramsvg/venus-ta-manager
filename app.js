@@ -20,50 +20,66 @@
       else if (pending) { el.className = 'sync pend'; el.textContent = 'Syncing · ' + pending; }
       else { el.className = 'sync ok'; el.textContent = 'Online'; }
       if (window.__v12Badge) window.__v12Badge(online, pending);
-    }
+    },
+    // v13: after queued items reach the server, refresh (server pending trip replaces the phone copy) when not mid-form
+    onSynced: function () { if (B && /^(home|day|queue)$/.test(route)) boot(); }
   };
 
   function go(name) { route = name; history.replaceState(null, '', '#' + name); render(); }
   window.addEventListener('hashchange', function () { route = (location.hash || '#home').replace(/^#/, '') || 'home'; render(); });
 
+  /** v13: the personal link is an invite. Strip it from the URL at once (it never stays in history), keep it in memory
+   *  only, and exchange it for a per-device token. A v12 phone's saved link is exchanged silently. */
   function readLink() {
     var q = new URLSearchParams(location.search);
     var e = q.get('e') || '', k = q.get('k') || '';
     if (e && k) {
-      AUTH = { e: e, k: k };
-      window.VENUS_AUTH = AUTH;
-      try { localStorage.setItem('venusAuth', JSON.stringify(AUTH)); } catch (err) {}
-      history.replaceState(null, '', location.pathname + location.hash);
-      return Promise.resolve(AUTH);
+      VenusAPI.setInvite(e, k);
+      try { history.replaceState(null, '', location.pathname + location.hash); } catch (err) {}
     }
-    try {
-      var saved = JSON.parse(localStorage.getItem('venusAuth') || 'null');
-      if (saved && saved.e && saved.k) AUTH = saved;
-    } catch (err) {}
-    if (window.VENUS_AUTH && window.VENUS_AUTH.e && window.VENUS_AUTH.k) AUTH = window.VENUS_AUTH;
-    window.VENUS_AUTH = AUTH;
-    if (AUTH.e && AUTH.k) return Promise.resolve(AUTH);
-    return VenusDB.get('auth').then(function (a) {
-      if (a && a.e && a.k) AUTH = a;
+    return VenusAPI.init().then(function () {
+      AUTH = { e: VenusAPI.email() };
       window.VENUS_AUTH = AUTH;
       return AUTH;
     });
   }
 
   function boot() {
-    if (!AUTH.e || !AUTH.k) { renderLogin(); return Promise.resolve(); }
-    return VenusAPI.get('bootstrap').then(function (b) {
-      if (!b || !b.ok) throw new Error((b && b.errors && b.errors[0]) || 'Could not load');
-      B = b;
-      VenusDB.set('auth', AUTH);
-      VenusDB.set('boot', b);
-      $('nav').hidden = false;
-      $('navAdmin').hidden = !b.employee.admin;
-      render();
+    if (!VenusAPI.hasLogin()) { renderLogin(); return Promise.resolve(); }
+    return VenusAPI.post({ action: 'bootstrap' }, { noPrompt: true }).then(function (b) {
+      if (b && b.pinGate) { renderPinGate(b); return; }
+      if (!b || !b.ok) { var er = new Error((b && b.errors && b.errors[0]) || 'Could not load'); er.auth = b && b.auth; throw er; }
+      return reconcileLocalTrip(b).then(function () {
+        B = b;
+        AUTH = { e: b.employee.email };
+        VenusDB.set('boot', b);
+        $('nav').hidden = false;
+        $('navAdmin').hidden = !b.employee.admin;
+        render();
+      });
     }).catch(function (e) {
+      if (e && e.auth) { renderLogin(e.message); return; }
       return VenusDB.get('boot').then(function (cached) {
-        if (cached) { B = cached; B._offline = true; $('nav').hidden = false; $('navAdmin').hidden = !cached.employee.admin; render(); toast('Offline — using last saved data / இணையம் இல்லை'); }
-        else renderLogin(e.message);
+        if (cached) {
+          return VenusDB.get('localTrip').then(function (lt) {
+            B = cached; B._offline = true;
+            if (lt && !B.pendingTrip) B.pendingTrip = lt;
+            $('nav').hidden = false; $('navAdmin').hidden = !cached.employee.admin; render(); toast('Offline — using last saved data / இணையம் இல்லை');
+          });
+        }
+        renderLogin(e.message);
+      });
+    });
+  }
+
+  /** v13 offline Start: a trip started offline lives on the phone until its startTrip syncs; then the server copy wins. */
+  function reconcileLocalTrip(b) {
+    return VenusDB.get('localTrip').then(function (lt) {
+      if (!lt) return;
+      if (b.pendingTrip) return VenusDB.set('localTrip', null);
+      return VenusDB.allQueue().then(function (rows) {
+        var stillQueued = rows.some(function (r) { return r.clientId === lt.clientId && (r.status === 'pending' || r.status === 'error'); });
+        if (stillQueued) b.pendingTrip = lt; else return VenusDB.set('localTrip', null);
       });
     });
   }
@@ -71,8 +87,45 @@
   function renderLogin(err) {
     $('nav').hidden = true;
     app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>Venus TA Manager</h2>' +
-      '<p class="hint">Open the personal link that the office sent you (it has your name token). The link is saved on this phone after the first open. / அலுவலகம் அனுப்பிய தனிப்பட்ட இணைப்பைத் திறக்கவும்.</p>' +
+      '<p class="hint">Open the personal link that the office sent you. The first open logs this phone in; after that the app stays logged in (it stays signed in). If the phone is not used for 60 days, open the link again. / அலுவலகம் அனுப்பிய தனிப்பட்ட இணைப்பைத் திறக்கவும்.</p>' +
       (err ? '<div class="banner bad">' + esc(err) + '</div>' : '') + '</div>';
+  }
+
+  // ---------- v13: PIN sheet (4 digits; set twice, or verify) ----------
+  window.VenusOnAuthLost = function (reason) { B = null; renderLogin(reason === 'REVOKED' ? 'This phone was removed by the office. Open your personal link again. / இந்த சாதனம் நீக்கப்பட்டது.' : reason === 'EXPIRED' ? 'Login expired after 60 days without use. Open your personal link again.' : reason === 'BLOCKED' ? 'This account is blocked. Contact the office.' : 'Please open your personal link again.'); };
+  window.VenusPinPrompt = function (mode, msg) {
+    return new Promise(function (resolve) {
+      var old = $('pinSheet'); if (old) old.parentNode.removeChild(old);
+      var o = document.createElement('div'); o.id = 'pinSheet'; o.className = 'upd-overlay';
+      var title = mode === 'SET' ? 'Set your 4-digit app PIN / PIN அமைக்கவும்' : mode === 'LOCKED' ? 'PIN locked / PIN பூட்டப்பட்டது' : 'Enter your PIN / PIN உள்ளிடவும்';
+      var inp = function (id, ph) { return '<input id="' + id + '" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="' + ph + '" style="font-size:28px;letter-spacing:12px;text-align:center">'; };
+      o.innerHTML = '<div class="sheet-card" style="text-align:center"><h2>🔒 ' + esc(title) + '</h2>' +
+        (msg ? '<div class="banner ' + (mode === 'LOCKED' ? 'bad' : 'warn') + '">' + esc(msg) + '</div>' : '') +
+        (mode === 'LOCKED' ? '<p class="hint">Ask the super admin to reset your PIN.</p>' :
+          '<label class="f">' + inp('pin1', '••••') + '</label>' + (mode === 'SET' ? '<label class="f"><span>Again / மீண்டும்</span>' + inp('pin2', '••••') + '</label><div class="hint">Not 0000, 1111 or 1234. Needed on a new phone and for money/role changes.</div>' : '')) +
+        (mode === 'LOCKED' ? '' : '<button class="btn lime" id="pinOk" style="margin-top:12px">OK</button>') +
+        '<button class="btn ghost" id="pinNo" style="margin-top:8px">' + (mode === 'LOCKED' ? 'Close' : 'Cancel') + '</button></div>';
+      document.body.appendChild(o);
+      function done(v) { if (o.parentNode) o.parentNode.removeChild(o); resolve(v); }
+      $('pinNo').onclick = function () { done(null); };
+      if ($('pinOk')) {
+        setTimeout(function () { if ($('pin1')) $('pin1').focus(); }, 50);
+        $('pinOk').onclick = function () {
+          var a = $('pin1').value, b2 = $('pin2') ? $('pin2').value : a;
+          if (!/^\d{4}$/.test(a)) { toast('4 digits / 4 எண்கள்'); return; }
+          if (a !== b2) { toast('PINs do not match / PIN பொருந்தவில்லை'); return; }
+          done({ pin: a });
+        };
+      }
+    });
+  };
+  function renderPinGate(b) {
+    $('nav').hidden = true;
+    var mode = b.pinGate;
+    app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>' + esc(b.employee && b.employee.name || 'Venus') + '</h2>' +
+      '<p class="hint">' + (mode === 'SET' ? 'Your role needs a 4-digit app PIN on this phone. Set it once. / உங்கள் பங்கிற்கு PIN தேவை.' : mode === 'LOCKED' ? 'Your PIN is locked after 5 wrong tries. Ask the super admin to reset it.' : 'New phone: enter your app PIN once. / புதிய சாதனம்: PIN உள்ளிடவும்.') + '</p>' +
+      (mode === 'LOCKED' ? '' : '<button class="btn lime" id="pinGo">' + (mode === 'SET' ? 'Set PIN' : 'Enter PIN') + '</button>') + '</div>';
+    if ($('pinGo')) $('pinGo').onclick = function () { VenusAPI.pinFlow(mode).then(function (ok) { if (ok) boot(); }); };
   }
 
   function render() {
@@ -102,19 +155,21 @@
       '<div class="kpi"><div><b>' + (B.todayTripCount || 0) + ' / ' + (B.settings.MAX_TRIPS || 10) + '</b><span class="hint">' + esc(L('trips_today', 'Trips today')) + '</span></div>' +
       '<div><b>' + inr((trips || []).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0)) + '</b><span class="hint">' + esc(L('today_claim', 'Today claim')) + '</span></div>' +
       '<div><b>₹' + B.rates.Bike + '/₹' + B.rates.Car + '</b><span class="hint">Bike / Car km</span></div></div>' +
-      (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">Advance balance (advances − claims)</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">EV credit balance</span></div></div>' : '') +
+      (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">Advance balance (advances − approved claims)</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">EV credit balance</span></div></div>' : '') +
       ((B.deviceBinding && B.deviceBinding.required && !B.deviceBinding.ok) ? '<div class="banner warn">' + esc((B.deviceBinding.errors && B.deviceBinding.errors[0]) || 'This device is waiting for super-admin approval. Binding is soft (stored on the phone).') + '</div>' : '') +
       '</div>' +
       v11HomeCards() +
       '<div class="card"><h2>' + esc(L('today', 'Today')) + ' · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
       (trips.length ? trips.map(tripRow).join('') : '<div class="hint">' + esc(L('no_trips', 'No trips yet. Tap + Trip after each visit. / இன்னும் பயணம் இல்லை.')) + '</div>') +
       '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ ' + esc(L('new_trip', 'New trip / புதிய பயணம்')) + '</button></div>' +
-      '<div class="card"><label class="f" style="margin:0"><span>🌐 ' + esc(T('language')) + '</span>' + I.select('hLang') + '</label>' + langNote() + '</div>';
+      '<div class="card"><label class="f" style="margin:0"><span>🌐 ' + esc(T('language')) + '</span>' + I.select('hLang') + '</label>' + langNote() + '</div>' +
+      securityCardHtml();
     var gt = $('goTrip'); if (gt) gt.onclick = function () { go(pend ? 'end' : 'trip'); };
     var ge = $('goEnd'); if (ge) ge.onclick = function () { go('end'); };
     if ($('homeAv')) $('homeAv').onclick = profilePhotoSheet;
     if ($('hLang')) $('hLang').onchange = function () { I.set(this.value); render(); };
     bindV11Home();
+    bindSecurityCard();
   }
   function tripRow(t) {
     return '<div class="item"><div><b>' + esc(t.mode) + (t.customer ? ' · ' + esc(t.customer) : '') + '</b><small>' +
@@ -325,7 +380,8 @@
   function viewEnd() {
     var p = B.pendingTrip;
     if (!p) { app.innerHTML = '<div class="card"><div class="banner warn">No saved trip. Start with Save trip first. / முதலில் Save trip செய்யவும்.</div><button class="btn ghost" id="back">Back</button></div>'; $('back').onclick = function () { go('home'); }; return; }
-    draft.mode = p.vehicle; draft.clientId = draft.clientId || uuid(); draft.capturedAt = draft.capturedAt || istNow();
+    if (draft.startClientId) draft = {}; // v13: never reuse the Start draft (its id and time) for End
+    draft.mode = p.vehicle; draft.clientId = draft.clientId || ('en-' + uuid()); draft.capturedAt = draft.capturedAt || istNow();
     draft.startPlace = p.startLocation || draft.startPlace; draft.endPlace = p.destination || draft.endPlace;
     app.innerHTML = '<div class="banner trip"><b>🟢 Trip started at ' + esc(hhmm(p.startedAt)) + ', add closing odometer</b><small style="color:#cbd5e1">' + esc(p.vehicle) + ' · opening ' + esc(p.openingOdo) + ' km</small></div>' +
       '<div class="card"><h2>Step 2 · End trip</h2>' +
@@ -341,7 +397,16 @@
     $('submitTrip').onclick = submitPublic;
     $('cancelTrip').onclick = function () {
       if (!confirm('Cancel this saved trip?')) return;
-      sendOrQueue('cancelTrip', { action: 'cancelTrip' }).then(function () { B.pendingTrip = null; toast('Trip cancelled'); go('home'); boot(); });
+      var lp = B.pendingTrip;
+      var done = function () { B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); toast('Trip cancelled'); go('home'); if (navigator.onLine) boot(); };
+      if (lp && lp.local) {
+        // started offline: if its startTrip has not synced yet, just drop it from the queue
+        VenusDB.allQueue().then(function (rows) {
+          var q = rows.filter(function (r) { return r.clientId === lp.clientId; })[0];
+          if (q) return VenusDB.removeQueue(q.clientId).then(function () { VenusSync.badge(); done(); });
+          return sendOrQueue('cancelTrip', { action: 'cancelTrip', clientId: 'cx-' + uuid() }).then(done);
+        });
+      } else sendOrQueue('cancelTrip', { action: 'cancelTrip', clientId: 'cx-' + uuid() }).then(done);
     };
     renderThumbs();
   }
@@ -407,28 +472,100 @@
   }
 
   function adminEmployees() {
+    var sup = !!B.employee.superAdmin;
     VenusAPI.post({ action: 'adminEmployees' }).then(function (r) {
       var rows = (r.employees || []);
-      $('adminBody').innerHTML = '<div class="card"><h2>Employees</h2><div class="list">' + rows.map(function (e) {
-        return '<div class="item"><div><b>' + esc(e.name) + '</b><small>' + esc(e.email) + ' · ' + esc(e.mobile || '') + ' · ' + esc(e.role) + '</small></div></div>';
-      }).join('') + '</div>' +
+      $('adminBody').innerHTML = '<div class="card"><h2>Employees</h2><div class="hint">Tap 📱 to see a person\'s logged-in phones (revoke one), reset their invite link, or (super admin) reset their PIN.</div><div class="list">' + rows.map(function (e) {
+        return '<div class="item"><div><b>' + esc(e.name) + '</b><small>' + esc(e.email) + ' · ' + esc(e.mobile || '') + ' · ' + esc(e.role) + (e.status && e.status !== 'ACTIVE' ? ' · ' + esc(e.status) : '') + '</small></div>' +
+          '<button ' + small('ghost') + ' data-act="empdev" data-e="' + esc(e.email) + '" data-n="' + esc(e.name) + '">📱</button></div>';
+      }).join('') + '</div><div id="devBox"></div>' +
         '<h2 style="margin-top:16px">Add / edit</h2>' +
+        '<div class="hint">' + (sup ? 'Super admin: you can also set the role. Block/unblock and limits are in “Advances, EV, DA…”.' : 'Admins can add engineers and edit name, mobile, designation and manager of engineers. Role, admin rights, block/unblock and limits: super admin only.') + '</div>' +
         '<label class="f"><span>Name</span><input id="en"></label><label class="f"><span>Email</span><input id="ee"></label>' +
         '<label class="f"><span>Mobile</span><input id="em" placeholder="+91..."></label>' +
         '<label class="f"><span>Designation</span><input id="ed"></label>' +
-        '<label class="f"><span>Role</span><select id="er"><option value="service_engineer">Service Engineer</option><option value="service_manager">Service Manager</option><option value="accounts">Accounts</option><option value="technical_head">Technical Head</option></select></label>' +
+        (sup ? '<label class="f"><span>Role</span><select id="er"><option value="">(keep / engineer)</option><option value="service_engineer">Service Engineer</option><option value="service_manager">Service Manager</option><option value="accounts">Accounts</option><option value="technical_head">Technical Head</option></select></label>' : '') +
         '<label class="f"><span>Manager email</span><input id="eman"></label>' +
         '<button class="btn lime" id="esave" style="margin-top:12px">Save employee</button>' +
         '<div class="hint" id="elink"></div></div>';
       $('esave').onclick = function () {
-        VenusAPI.post({ action: 'adminSaveEmployee', employee: { name: $('en').value, email: $('ee').value, mobile: $('em').value, designation: $('ed').value, role: $('er').value, manager_email: $('eman').value, active: 'Y', remind: 'Y' } })
+        var emp = { name: $('en').value, email: $('ee').value, mobile: $('em').value, designation: $('ed').value, manager_email: $('eman').value };
+        if ($('er') && $('er').value) emp.role = $('er').value;
+        Object.keys(emp).forEach(function (k) { if (emp[k] === '' && k !== 'email' && k !== 'name') delete emp[k]; });
+        VenusAPI.post({ action: 'adminSaveEmployee', employee: emp })
           .then(function (res) {
             if (!res.ok) { toast((res.errors || []).join(' ')); return; }
-            $('elink').innerHTML = 'Personal PWA link (send only to this person):<br><input readonly value="' + esc(res.pwaUrl) + '" onclick="this.select()">';
+            $('elink').innerHTML = 'Personal invite link (send only to this person; the first open logs their phone in):<br><input readonly value="' + esc(res.pwaUrl) + '" onclick="this.select()">';
             toast('Saved');
           });
       };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-act=empdev]'), function (b) {
+        b.onclick = function () { adminDevicesFor(b.getAttribute('data-e'), b.getAttribute('data-n')); };
+      });
     }).catch(function (e) { toast(e.message); });
+  }
+
+  /** v13: one person's devices: revoke one / all, reset invite link, reset PIN (super admin). */
+  function adminDevicesFor(email, name) {
+    var box = $('devBox'); if (!box) return;
+    box.innerHTML = '<div class="hint">Loading devices…</div>';
+    VenusAPI.post({ action: 'adminDevices', targetEmail: email }).then(function (r) {
+      if (!r.ok) { box.innerHTML = '<div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div>'; return; }
+      var live = (r.rows || []).filter(function (d) { return d.session || d.status === 'PENDING' || d.status === 'REGISTERED'; });
+      box.innerHTML = '<div class="card" style="margin-top:10px"><h2>📱 ' + esc(name) + '</h2><div class="list">' + (live.length ? live.map(function (d) {
+        var on = d.status !== 'REVOKED' && d.status !== 'EXPIRED';
+        return '<div class="item"><div><b>' + esc(d.name || d.userAgent.slice(0, 40) || d.deviceId) + '</b><small>' + esc(d.status) + ' · last seen ' + esc(d.lastSeen || d.createdAt || '—') +
+          (d.expiresAt && on ? ' · expires ' + esc(String(d.expiresAt).slice(0, 10)) : '') + (d.revokedBy ? ' · revoked by ' + esc(d.revokedBy) : '') + '</small></div>' +
+          (on ? '<button ' + small('danger') + ' data-act="devrv" data-id="' + esc(d.deviceId) + '">Revoke</button>' : '') + '</div>';
+      }).join('') : '<div class="hint">No logged-in phones yet.</div>') + '</div>' +
+        '<button class="btn danger" id="devAll" style="margin-top:8px">Revoke all phones</button>' +
+        '<label class="f" style="display:flex;align-items:center;gap:8px;margin-top:10px"><input type="checkbox" id="riRv" style="width:auto;min-height:0"> also revoke all phones</label>' +
+        '<button class="btn navy" id="devInv">Reset invite link (old link stops working)</button>' +
+        (B.employee.superAdmin ? '<button class="btn ghost" id="devPin" style="margin-top:8px">Reset PIN (super admin)</button>' : '') +
+        '<div id="devOut" class="hint"></div></div>';
+      function after(res, msg) { if (!res.ok) { toast((res.errors || ['Failed']).join(' ')); return; } toast(msg); adminDevicesFor(email, name); }
+      Array.prototype.forEach.call(box.querySelectorAll('[data-act=devrv]'), function (b) {
+        b.onclick = function () { if (!confirm('Revoke this phone? It must open the invite link again.')) return; VenusAPI.post({ action: 'adminRevokeSession', targetDeviceId: b.getAttribute('data-id') }).then(function (x) { after(x, 'Revoked'); }); };
+      });
+      $('devAll').onclick = function () { if (!confirm('Revoke ALL phones of ' + name + '?')) return; VenusAPI.post({ action: 'adminRevokeAllDevices', targetEmail: email }).then(function (x) { after(x, 'Revoked ' + (x.revoked || 0)); }); };
+      $('devInv').onclick = function () {
+        if (!confirm('Make a new invite link for ' + name + '? The old link stops working.')) return;
+        VenusAPI.post({ action: 'adminResetInvite', targetEmail: email, revokeDevices: $('riRv').checked }).then(function (x) {
+          if (!x.ok) { toast((x.errors || []).join(' ')); return; }
+          $('devOut').innerHTML = 'New invite link (send only to ' + esc(name) + '):<br><input readonly value="' + esc(x.pwaUrl) + '" onclick="this.select()">' + (x.revoked ? '<div>' + x.revoked + ' phone(s) revoked.</div>' : '');
+        });
+      };
+      if ($('devPin')) $('devPin').onclick = function () { if (!confirm('Clear the PIN of ' + name + '? They set a new one on the next open.')) return; VenusAPI.post({ action: 'adminResetPin', targetEmail: email }).then(function (x) { after(x, 'PIN reset'); }); };
+    }).catch(function (e) { box.innerHTML = '<div class="banner bad">' + esc(e.message) + '</div>'; });
+  }
+
+  /** v13: my login on this phone + PIN (optional for engineers). */
+  function securityCardHtml() {
+    var a = (B && B.auth) || {};
+    return '<div class="card"><h2>🔒 Login & PIN</h2><div class="hint">This phone stays signed in. ' +
+      (a.expiresAt ? 'It renews every time you use the app; it expires only after 60 days without use (now ' + esc(String(a.expiresAt).slice(0, 10)) + ').' : '') + '</div>' +
+      '<div class="hint">PIN: <b>' + esc(a.pin === 'SET' ? 'set' : a.pin === 'LOCKED' ? 'locked' : 'not set') + '</b>' + (a.pinRequired ? ' (required for your role)' : ' (optional)') + '</div>' +
+      '<button ' + small('navy') + ' id="secPin">' + (a.pin === 'SET' ? 'Change PIN' : 'Set PIN') + '</button> <button ' + small('ghost') + ' id="secDev">My phones</button><div id="secOut"></div></div>';
+  }
+  function bindSecurityCard() {
+    if ($('secPin')) $('secPin').onclick = function () {
+      var a = (B && B.auth) || {};
+      var first = a.pin === 'SET' ? window.VenusPinPrompt('VERIFY', 'Current PIN') : Promise.resolve({ pin: '' });
+      first.then(function (cur) {
+        if (!cur) return;
+        return window.VenusPinPrompt('SET', 'New PIN').then(function (nw) {
+          if (!nw) return;
+          return VenusAPI.post({ action: 'setPin', pin: nw.pin, currentPin: cur.pin }, { noPrompt: true }).then(function (r) { toast(r.ok ? 'PIN saved / PIN சேமிக்கப்பட்டது' : (r.errors || []).join(' ')); if (r.ok) boot(); });
+        });
+      });
+    };
+    if ($('secDev')) $('secDev').onclick = function () {
+      VenusAPI.post({ action: 'myDevices' }).then(function (r) {
+        $('secOut').innerHTML = '<div class="list">' + (r.rows || []).filter(function (d) { return d.session; }).map(function (d) {
+          return '<div class="item"><div><b>' + esc(d.name || d.deviceId) + (d.deviceId === r.current ? ' (this phone)' : '') + '</b><small>' + esc(d.status) + ' · last seen ' + esc(d.lastSeen) + '</small></div></div>';
+        }).join('') + '</div>';
+      });
+    };
   }
   function adminSettings() {
     var s = B.settings;
@@ -1008,9 +1145,12 @@
     if (needsOdo && !(draft.openingPhoto && (draft.openingPhoto.url || draft.openingPhoto.dataUrl))) { toast('Opening photo required'); return; }
     if (needsOdo && !draft.endPlace) { toast('Destination / site required'); return; }
     var btn = $('saveStart'); btn.disabled = true; btn.textContent = '📍 Getting GPS…';
+    var body = null;
     getGps().then(function (g) {
       draft.startGps = g; btn.textContent = 'Saving…';
-      var body = { action: 'startTrip', clientId: draft.clientId || uuid(), trip: {
+      // v13: Start and End are separate actions with separate client ids (the server keys idempotency by email+action+id).
+      draft.startClientId = draft.startClientId || ('st-' + uuid());
+      body = { action: 'startTrip', clientId: draft.startClientId, trip: {
         vehicle: draft.vehicle || draft.mode, date: (draft.capturedAt || B.today).slice(0, 10), openingOdo: draft.openingOdo,
         startPlace: draft.startPlace, destination: draft.endPlace, openingPhoto: photoRef(draft.openingPhoto), thumb: draft.openingPhoto && draft.openingPhoto.thumb, startGps: g
       } };
@@ -1018,8 +1158,16 @@
     }).then(function (res) {
       btn.disabled = false; btn.textContent = '💾 Save trip (temporary) / பயணம் சேமி';
       var r = res.result || res;
-      if (r && r.ok && r.trip) { B.pendingTrip = r.trip; toast('Trip saved. Reopen to add closing. / பயணம் சேமிக்கப்பட்டது'); go('home'); }
-      else if (res.queued) { toast('Start saved offline'); go('home'); }
+      if (r && r.ok && r.trip) { B.pendingTrip = r.trip; draft = {}; toast('Trip saved. Reopen to add closing. / பயணம் சேமிக்கப்பட்டது'); go('home'); }
+      else if (res.queued) {
+        // v13: keep the started trip on the phone so End works offline; reconciled with the server after sync.
+        var lt = { local: true, clientId: body.clientId, vehicle: body.trip.vehicle, openingOdo: body.trip.openingOdo, startLocation: body.trip.startPlace,
+          destination: body.trip.destination, startedAt: draft.capturedAt || istNow(), date: body.trip.date, startGps: body.trip.startGps,
+          openingPhotoThumb: body.trip.thumb || '' };
+        B.pendingTrip = lt; draft = {};
+        VenusDB.set('localTrip', lt).then(function () { VenusDB.get('boot').then(function (cb) { if (cb) { cb.pendingTrip = lt; VenusDB.set('boot', cb); } }); });
+        toast('Start saved offline — you can end the trip offline too / ஆஃப்லைனில் சேமிக்கப்பட்டது'); go('home');
+      }
       else toast(((r && r.errors) || ['Not saved']).join(' '));
     }).catch(function (e) { btn.disabled = false; btn.textContent = '💾 Save trip (temporary) / பயணம் சேமி'; toast(e.message); });
   }
@@ -1035,6 +1183,11 @@
       amount: draft.amount, capturedAt: draft.capturedAt, requestedDate: ($('lateBox') && $('lateBox').checked && B.lateApproval) ? B.lateApproval.date : '',
       closingOdo: draft.closingOdo, openingPhoto: photoRef(draft.openingPhoto), closingPhoto: photoRef(draft.closingPhoto), billPhoto: photoRef(draft.billPhoto)
     };
+    var pt = B.pendingTrip;
+    if (pt && pt.local) { // v13: offline-started trip: send the opening facts too, in case the server copy is missing
+      trip.openingOdo = pt.openingOdo; trip.startPlace = trip.startPlace || pt.startLocation; trip.endPlace = trip.endPlace || pt.destination;
+      trip.startClientId = pt.clientId;
+    }
     var btn = $('submitTrip'); if (btn) { btn.disabled = true; btn.textContent = '📍 Getting GPS…'; }
     getGps().then(function (g) {
       trip.endGps = g; trip.startGps = draft.startGps || (B.pendingTrip && B.pendingTrip.startGps) || g;
@@ -1044,10 +1197,10 @@
       if (btn) { btn.disabled = false; btn.textContent = 'Submit trip / சமர்ப்பி'; }
       var r = res.result || res;
       if (r && r.ok) {
-        B.pendingTrip = null; B.todayTripCount = r.todayTripCount || (B.todayTripCount || 0) + 1;
+        B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); B.todayTripCount = r.todayTripCount || (B.todayTripCount || 0) + 1;
         toast('Saved ' + inr(r.charge) + (r.flags && r.flags.length ? ' · ' + r.flags.join(', ') : ''));
         go('home'); boot();
-      } else if (res.queued) { toast('Saved offline'); B.pendingTrip = null; go('home'); }
+      } else if (res.queued) { toast('Saved offline'); B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); go('home'); }
       else toast(((r && r.errors) || ['Not saved']).join('\n'));
     }).catch(function (e) { if (btn) { btn.disabled = false; btn.textContent = 'Submit trip / சமர்ப்பி'; } toast(e.message); });
   }

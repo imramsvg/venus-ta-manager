@@ -1,0 +1,53 @@
+/* Queue runner: online event + periodic retry + Background Sync (when the browser supports it). Idempotent clientIds. */
+(function (w) {
+  var timer = null, running = false;
+  function badge() {
+    return VenusDB.pendingCount().then(function (n) {
+      if (w.VenusApp && w.VenusApp.setSyncBadge) w.VenusApp.setSyncBadge(navigator.onLine, n);
+      return n;
+    });
+  }
+  function run() {
+    if (running || !navigator.onLine) return badge();
+    running = true;
+    return VenusDB.allQueue().then(function (rows) {
+      var pending = rows.filter(function (r) { return r.status === 'pending' || r.status === 'error'; });
+      var chain = Promise.resolve();
+      pending.forEach(function (item) {
+        chain = chain.then(function () {
+          return VenusAPI.post(item.body).then(function (res) {
+            if (res && (res.ok || res.idempotent)) return VenusDB.removeQueue(item.clientId);
+            var errs = (res && res.errors) || ['Sync failed'];
+            return VenusDB.updateQueue(item.clientId, { status: 'error', tries: (item.tries || 0) + 1, lastError: errs.join('; ') });
+          }).catch(function (e) {
+            return VenusDB.updateQueue(item.clientId, { status: 'error', tries: (item.tries || 0) + 1, lastError: e.message });
+          });
+        });
+      });
+      return chain;
+    }).then(badge).finally(function () { running = false; });
+  }
+  function enqueue(action, body) {
+    var clientId = body.clientId || (body.trip && body.trip.clientId) || ('q-' + Date.now());
+    body.action = action; body.clientId = clientId;
+    return VenusDB.enqueue({ clientId: clientId, action: action, body: body, status: 'pending' }).then(function () {
+      badge();
+      if (navigator.onLine) run();
+      if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+        navigator.serviceWorker.ready.then(function (reg) { if (reg.sync) return reg.sync.register('venus-sync'); }).catch(function () {});
+      }
+      return { queued: true, clientId: clientId };
+    });
+  }
+  function start() {
+    badge();
+    w.addEventListener('online', run);
+    w.addEventListener('offline', badge);
+    if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', function (e) {
+      if (e.data && e.data.type === 'venus-sync') run();
+    });
+    clearInterval(timer);
+    timer = setInterval(function () { if (navigator.onLine) run(); }, 30000);
+  }
+  w.VenusSync = { start: start, run: run, enqueue: enqueue, badge: badge };
+})(window);

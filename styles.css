@@ -72,3 +72,7 @@ input[readonly],.lock{background:#f8fafc;color:#334155}
 .money b{display:block;font-size:16px}
 .share-list label{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:14px}
 .share-list input{width:auto;min-height:0}
+/* v11 */
+.chart{width:100%;height:auto;display:block;margin:6px 0}
+.card h3{font-size:13px;margin:10px 0 4px;color:#475569}
+a.btn{display:inline-flex;align-items:center;text-decoration:none}

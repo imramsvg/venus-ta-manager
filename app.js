@@ -76,7 +76,9 @@
 
   function render() {
     if (!B && route !== 'login') { /* still booting */ return; }
-    var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin };
+    var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin,
+      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper };
+    app.onclick = null;
     var key = route.split('/')[0];
     (map[key] || viewHome)();
     Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
@@ -99,11 +101,13 @@
       (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">Advance balance (advances − claims)</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">EV credit balance</span></div></div>' : '') +
       ((B.deviceBinding && B.deviceBinding.required && !B.deviceBinding.ok) ? '<div class="banner warn">' + esc((B.deviceBinding.errors && B.deviceBinding.errors[0]) || 'This device is waiting for super-admin approval. Binding is soft (stored on the phone).') + '</div>' : '') +
       '</div>' +
+      v11HomeCards() +
       '<div class="card"><h2>Today · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
       (trips.length ? trips.map(tripRow).join('') : '<div class="hint">No trips yet. Tap + Trip after each visit. / இன்னும் பயணம் இல்லை.</div>') +
       '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ New trip / புதிய பயணம்</button></div>';
     var gt = $('goTrip'); if (gt) gt.onclick = function () { go(pend ? 'end' : 'trip'); };
     var ge = $('goEnd'); if (ge) ge.onclick = function () { go('end'); };
+    bindV11Home();
   }
   function tripRow(t) {
     return '<div class="item"><div><b>' + esc(t.mode) + (t.customer ? ' · ' + esc(t.customer) : '') + '</b><small>' +
@@ -227,7 +231,7 @@
   function submitExpense() {
     var body = { action: 'submitExpense', clientId: draft.clientId || uuid(), expense: {
       type: draft.mode, amount: draft.amount, payMode: draft.payMode || 'Own money', notes: draft.notes, capturedAt: draft.capturedAt || istNow(),
-      evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState, date: (draft.attachYesterday && B.lateApproval) ? B.lateApproval.date : B.today,
+      evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState, date: (draft.attachYesterday && B.lateApproval) ? B.lateApproval.date : '',
       sharers: (draft.sharedOn && draft.sharers) ? (B.colleagues || []).filter(function (e) { return draft.sharers.indexOf(e.email) >= 0; }) : [],
       payerEmail: draft.payerEmail
     } };
@@ -355,7 +359,8 @@
       '<div class="list">' + (rec.length ? rec.map(function (d) {
         return '<div class="item"><div><b>' + esc(d.date) + '</b><small>' + esc(d.trips) + ' trips · ' + esc(d.km) + ' km</small></div>' +
           '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(d.status || '') + '</span></div></div>';
-      }).join('') : '<div class="hint">No days yet.</div>') + '</div></div>';
+      }).join('') : '<div class="hint">No days yet.</div>') + '</div></div>' + decisionsHtml();
+    bindDecisions();
   }
 
   function viewAdmin() {
@@ -366,6 +371,13 @@
       '<button class="btn ghost" id="aLate" style="margin-top:8px">Late-entry approvals / தாமத அனுமதி</button>' +
       '<button class="btn ghost" id="aAppr" style="margin-top:8px">Approvals / ஒப்புதல்</button>' +
       '<button class="btn ghost" id="aMore" style="margin-top:8px">Advances, EV, DA, lodge, company tickets, devices</button>' +
+      '<button class="btn navy" id="aDash" style="margin-top:8px">Manager dashboard (all uploads, engineer pages)</button>' +
+      '<button class="btn ghost" id="aOv" style="margin-top:8px">All employees overview (charts)</button>' +
+      '<button class="btn ghost" id="aBd" style="margin-top:8px">Backdate / re-edit requests</button>' +
+      '<button class="btn ghost" id="aEnt" style="margin-top:8px">Admin entry / forgotten bill</button>' +
+      '<button class="btn ghost" id="aPl" style="margin-top:8px">Frequent places (GST review)</button>' +
+      '<button class="btn ghost" id="aFiles" style="margin-top:8px">Engineer Google Sheet files</button>' +
+      (B.employee.superAdmin ? '<button class="btn ghost" id="aSup" style="margin-top:8px">Super admin: company-booked & flags</button>' : '') +
       '<button class="btn ghost" id="aRep" style="margin-top:8px">Download Excel / month report</button></div>' +
       '<div id="adminBody"></div>';
     $('aEmp').onclick = adminEmployees;
@@ -374,6 +386,13 @@
     $('aAppr').onclick = adminApprovals;
     $('aRep').onclick = adminReports;
     $('aMore').onclick = adminMore;
+    $('aDash').onclick = function () { go('dash'); };
+    $('aOv').onclick = adminOverview;
+    $('aBd').onclick = adminBackdates;
+    $('aEnt').onclick = adminEntry;
+    $('aPl').onclick = function () { go('places'); };
+    $('aFiles').onclick = adminFiles;
+    if ($('aSup')) $('aSup').onclick = function () { go('super'); };
   }
 
   function adminEmployees() {
@@ -439,17 +458,9 @@
   }
   function adminApprovals() {
     VenusAPI.post({ action: 'adminApprovals' }).then(function (r) {
-      $('adminBody').innerHTML = '<div class="card"><h2>Approvals</h2><div class="list">' + (r.rows || []).map(function (x) {
-        return '<div class="item"><div><b>' + esc(x.name) + '</b><small>' + esc(x.date) + ' · ' + inr(x.total) + '</small></div>' +
-          (x.status === 'PENDING' ? '<div><button class="btn lime" data-a="approve" data-id="' + esc(x.id) + '" style="min-height:40px;padding:8px 10px;width:auto">✓</button> ' +
-            '<button class="btn danger" data-a="reject" data-id="' + esc(x.id) + '" style="min-height:40px;padding:8px 10px;width:auto">✕</button></div>'
-            : '<span class="pill ' + (x.status === 'APPROVED' ? 'ok' : 'bad') + '">' + esc(x.status) + '</span>') + '</div>';
-      }).join('') + '</div></div>';
-      $('adminBody').onclick = function (e) {
-        var b = e.target.closest('[data-a]'); if (!b) return;
-        VenusAPI.post({ action: b.getAttribute('data-a') === 'reject' ? 'rejectDay' : 'approveDay', submissionId: b.getAttribute('data-id') })
-          .then(function (res) { toast(res.ok ? res.status : (res.errors || []).join(' ')); adminApprovals(); });
-      };
+      $('adminBody').innerHTML = '<div class="card"><h2>Approvals</h2><div class="hint">Approve only up to the allowable limit (minus balance shown). A reason is required to part-approve or reject; the engineer is told in the app and can justify. The super admin hears only about rejections and flags.</div><div class="list" id="apList">' +
+        ((r.rows || []).map(approvalItem).join('') || '<div class="hint">No approvals yet.</div>') + '</div></div>';
+      bindApprovalActions($('apList'), adminApprovals);
     });
   }
 
@@ -549,6 +560,329 @@
     }
     $('rmonth').onclick = function () { VenusAPI.post({ action: 'adminMonthReport', month: $('rm').value, emailToOwner: $('remail').checked }).then(function (r) { show(r, 'Month report'); }); };
     $('rbook').onclick = function () { VenusAPI.post({ action: 'adminWorkbook', emailToOwner: $('remail').checked }).then(function (r) { show(r, 'Workbook'); }); };
+  }
+
+  // ======================= v11 UI: notifications, backdate/re-edit, justification, dashboard, places, overview =======================
+  function small(btnCls) { return 'class="btn ' + btnCls + '" style="min-height:40px;padding:8px 12px;width:auto"'; }
+  function downloadBlob(name, mime, data, isBase64) {
+    var blob;
+    if (isBase64) { var bin = atob(data), arr = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i); blob = new Blob([arr], { type: mime }); }
+    else blob = new Blob([data], { type: mime });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+  function toCsv(headers, rows) {
+    function q(v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+    return '\ufeff' + [headers].concat(rows).map(function (r) { return r.map(q).join(','); }).join('\r\n');
+  }
+  function barChart(items, opt) {
+    opt = opt || {}; items = (items || []).slice(0, opt.max || 12);
+    if (!items.length) return '<div class="hint">No data yet.</div>';
+    var max = Math.max.apply(null, items.map(function (i) { return i.value || 0; })) || 1, rowH = 26, w = 320, h = items.length * rowH + 4;
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" class="chart" role="img">' + items.map(function (it, i) {
+      var bw = Math.max(2, Math.round((it.value || 0) / max * 170)), y = i * rowH + 2;
+      return '<text x="0" y="' + (y + 16) + '" font-size="11" fill="#334155">' + esc(String(it.label || it.key).slice(0, 18)) + '</text>' +
+        '<rect x="110" y="' + (y + 4) + '" width="' + bw + '" height="16" rx="4" fill="' + (i === 0 && opt.highlight ? '#84cc16' : '#13315c') + '"></rect>' +
+        '<text x="' + (114 + bw) + '" y="' + (y + 16) + '" font-size="11" fill="#0f172a">' + esc(inr(it.value)) + '</text>';
+    }).join('') + '</svg>';
+  }
+  function lineChart(points) {
+    points = points || [];
+    if (points.length < 2) return '<div class="hint">' + (points.length ? esc(points[0].key) + ': ' + inr(points[0].value) : 'No data yet.') + '</div>';
+    var w = 320, h = 140, pad = 24, max = Math.max.apply(null, points.map(function (p) { return p.value; })) || 1;
+    var xy = points.map(function (p, i) { return [pad + i * (w - 2 * pad) / (points.length - 1), h - pad - (p.value / max) * (h - 2 * pad)]; });
+    return '<svg viewBox="0 0 ' + w + ' ' + h + '" class="chart" role="img"><polyline fill="none" stroke="#13315c" stroke-width="2.5" points="' +
+      xy.map(function (a) { return a[0].toFixed(1) + ',' + a[1].toFixed(1); }).join(' ') + '"></polyline>' +
+      xy.map(function (a, i) { return '<circle cx="' + a[0].toFixed(1) + '" cy="' + a[1].toFixed(1) + '" r="3" fill="#84cc16"><title>' + esc(points[i].key + ' ' + inr(points[i].value)) + '</title></circle>'; }).join('') +
+      '<text x="' + pad + '" y="' + (h - 6) + '" font-size="10" fill="#64748b">' + esc(points[0].key) + '</text><text x="' + (w - pad) + '" y="' + (h - 6) + '" font-size="10" text-anchor="end" fill="#64748b">' + esc(points[points.length - 1].key) + '</text>' +
+      '<text x="' + pad + '" y="12" font-size="10" fill="#64748b">max ' + esc(inr(max)) + '</text></svg>';
+  }
+
+  function v11HomeCards() {
+    var out = '', unread = (B.notifications || []).filter(function (n) { return !n.read; });
+    if (unread.length) out += '<div class="banner info"><b>🔔 ' + unread.length + ' new message' + (unread.length > 1 ? 's' : '') + '</b> — ' + esc(unread[0].title) + ' <button ' + small('navy') + ' id="goNotes">Open</button></div>';
+    var active = (B.backdates || []).filter(function (g) { return g.active; })[0];
+    if (active) out += '<div class="banner trip"><b>' + esc(active.kind === 'REEDIT' ? 'Re-edit' : 'Backdated entry') + ' allowed for ' + esc(active.date) + '</b><small style="color:#cbd5e1">until ' + esc(hhmm(active.expiresAt)) + ' IST · no location needed · travel only</small><div style="margin-top:10px"><button class="btn lime" id="goBackdate">Add backdated entry</button></div></div>';
+    var needJ = (B.decisions || []).filter(function (d) { return (d.status === 'PARTIAL' || d.status === 'REJECTED') && !d.justification; });
+    if (needJ.length) out += '<div class="banner bad"><b>' + esc(needJ[0].date) + ': ' + esc(needJ[0].status === 'REJECTED' ? 'rejected' : 'part approved (minus ' + inr(needJ[0].minus) + ')') + '</b><br>Reason: ' + esc(needJ[0].reason || '') + ' <button ' + small('navy') + ' id="goJustify">Add justification</button></div>';
+    out += '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button ' + small('ghost') + ' id="goBdReq">Request backdate / re-edit (' + (B.backdateUsed || []).length + '/' + (B.backdateLimit || 3) + ' used this month)</button>' +
+      (B.isManager ? '<button ' + small('navy') + ' id="goDash">Manager dashboard</button>' : '') +
+      (B.canReviewPlaces ? '<button ' + small('ghost') + ' id="goPlaces">Frequent places</button>' : '') +
+      (B.employee.superAdmin ? '<button ' + small('ghost') + ' id="goSuper">Super admin</button>' : '') + '</div></div>';
+    return out;
+  }
+  function bindV11Home() {
+    var m = { goNotes: 'notes', goBackdate: 'backdate', goBdReq: 'backdate', goJustify: 'day', goDash: 'dash', goPlaces: 'places', goSuper: 'super' };
+    Object.keys(m).forEach(function (id) { var el = $(id); if (el) el.onclick = function () { go(m[id]); }; });
+  }
+
+  function viewNotes() {
+    var rows = B.notifications || [];
+    app.innerHTML = '<div class="card"><h2>Messages / செய்திகள்</h2><div class="list">' + (rows.length ? rows.map(function (n) {
+      return '<div class="item"><div><b>' + (n.read ? '' : '🔵 ') + esc(n.title) + '</b><small>' + esc(n.at) + '</small><div style="white-space:pre-wrap;font-size:13px">' + esc(n.body) + '</div></div></div>';
+    }).join('') : '<div class="hint">No messages.</div>') + '</div><button class="btn ghost" id="nRead" style="margin-top:10px">Mark all read</button></div>';
+    $('nRead').onclick = function () { VenusAPI.post({ action: 'markNotificationsRead' }).then(function () { toast('Done'); boot(); }); };
+  }
+
+  function viewBackdate() {
+    var active = (B.backdates || []).filter(function (g) { return g.active; });
+    var types = B.backdateTypes || ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight'];
+    var html = '';
+    if (active.length) {
+      var g = active[0];
+      html += '<div class="card"><h2>Backdated entry · ' + esc(g.date) + '</h2><div class="hint">Allowed until ' + esc(g.expiresAt) + ' IST. No location is recorded. Bills (lodge, food, other) can only be added by the office.</div>' +
+        '<label class="f"><span>Mode</span><select id="bdMode">' + types.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join('') + '</select></label>' +
+        '<label class="f"><span>From</span><input id="bdFrom"></label><label class="f"><span>To / site</span><input id="bdTo" list="placeList"></label>' +
+        '<div id="bdOdo"><label class="f"><span>Opening KM</span><input id="bdO" inputmode="numeric"></label><label class="f"><span>Closing KM</span><input id="bdC" inputmode="numeric"></label></div>' +
+        '<div id="bdAmt" hidden><label class="f"><span>Amount ₹</span><input id="bdA" inputmode="decimal"></label></div>' +
+        (g.kind === 'REEDIT' ? '<label class="f"><span>Actual time (HH:MM)</span><input id="bdT" placeholder="09:30"></label>' : '') +
+        '<label class="f"><span>Notes</span><input id="bdN"></label>' +
+        '<button class="btn lime" id="bdSave" style="margin-top:10px">Save backdated entry</button></div>';
+    }
+    html += '<div class="card"><h2>Request backdate / re-edit</h2><div class="hint">Max ' + (B.backdateLimit || 3) + ' days per month (used: ' + esc((B.backdateUsed || []).join(', ') || 'none') + '). The admin opens a 1–60 minute window. Re-edit: once a month, only for 3+ missed entries or one fully skipped day.</div>' +
+      '<label class="f"><span>Date</span><input id="rqD" type="date"></label>' +
+      '<label class="f"><span>Type</span><select id="rqK"><option value="BACKDATE">Backdated entry (missed trip)</option><option value="REEDIT">Re-edit with time adjustment</option></select></label>' +
+      '<div id="rqRe" hidden><label class="f"><span>Missed entries that day</span><input id="rqM" inputmode="numeric" placeholder="3"></label>' +
+      '<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="rqS" style="width:auto;min-height:0"> Whole day skipped</label></div>' +
+      '<label class="f"><span>Reason</span><input id="rqR" placeholder="Phone off / no network ..."></label>' +
+      '<button class="btn navy" id="rqGo" style="margin-top:10px">Send request</button></div>' +
+      '<div class="card"><h2>My requests</h2><div class="list">' + ((B.backdates || []).map(function (r) {
+        return '<div class="item"><div><b>' + esc(r.date) + ' · ' + esc(r.kind) + '</b><small>' + esc(r.reason || '') + (r.note ? ' · ' + esc(r.note) : '') + '</small></div><span class="pill ' + (r.active ? 'ok' : r.status === 'DENIED' ? 'bad' : 'neutral') + '">' + esc(r.active ? 'OPEN NOW' : r.status) + '</span></div>';
+      }).join('') || '<div class="hint">None.</div>') + '</div></div>' +
+      '<datalist id="placeList">' + (B.places || []).map(function (p) { return '<option value="' + esc(p.name) + '">'; }).join('') + '</datalist>';
+    app.innerHTML = html;
+    $('rqK').onchange = function () { $('rqRe').hidden = this.value !== 'REEDIT'; };
+    $('rqGo').onclick = function () {
+      VenusAPI.post({ action: 'requestBackdate', date: $('rqD').value, kind: $('rqK').value, reason: $('rqR').value, missedCount: $('rqM').value, skippedDay: $('rqS').checked })
+        .then(function (r) { toast(r.ok ? 'Request sent to the office' : (r.errors || []).join('\n')); if (r.ok) boot(); });
+    };
+    if (active.length) {
+      var paint = function () { var m = $('bdMode').value, bike = m === 'Bike' || m === 'Car'; $('bdOdo').hidden = !bike; $('bdAmt').hidden = bike; };
+      $('bdMode').onchange = paint; paint();
+      $('bdSave').onclick = function () {
+        var body = { action: 'submitBackdated', clientId: uuid(), entry: { date: active[0].date, mode: $('bdMode').value, from: $('bdFrom').value, to: $('bdTo').value,
+          openingOdo: $('bdO').value, closingOdo: $('bdC').value, amount: $('bdA').value, notes: $('bdN').value, adjustedTime: $('bdT') ? $('bdT').value : '' } };
+        VenusAPI.post(body).then(function (r) { toast(r.ok ? 'Saved ' + inr(r.charge) + ' for ' + r.date : (r.errors || []).join('\n')); if (r.ok) boot(); });
+      };
+    }
+  }
+
+  function decisionsHtml() {
+    var ds = B.decisions || [];
+    if (!ds.length) return '';
+    return '<div class="card"><h2>Approvals of my days</h2><div class="list">' + ds.map(function (d) {
+      var canJ = (d.status === 'PARTIAL' || d.status === 'REJECTED') && !d.justification;
+      return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><b>' + esc(d.date) + ' · ' + inr(d.total) + '</b><span class="pill ' + (/APPROVED/.test(d.status) ? 'ok' : /REJECT|PARTIAL/.test(d.status) ? 'bad' : 'warn') + '">' + esc(d.status) + '</span></div>' +
+        (d.reason ? '<small>Reason: ' + esc(d.reason) + (d.approvedAmount !== '' && d.approvedAmount != null ? ' · approved ' + inr(Number(d.approvedAmount)) + ' · minus ' + inr(Number(d.minus) || 0) : '') + '</small>' : '') +
+        (d.justification ? '<small>My justification: ' + esc(d.justification) + '</small>' : '') +
+        (canJ ? '<label class="f"><span>Justification (e.g. festival season, no bus)</span><input data-j="' + esc(d.id) + '"></label><button ' + small('navy') + ' data-js="' + esc(d.id) + '">Send justification</button>' : '') + '</div>';
+    }).join('') + '</div></div>';
+  }
+  function bindDecisions() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-js]'), function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-js'), inp = document.querySelector('[data-j="' + id + '"]');
+        VenusAPI.post({ action: 'justifyDay', submissionId: id, text: inp ? inp.value : '' }).then(function (r) { toast(r.ok ? 'Sent to your manager' : (r.errors || []).join(' ')); if (r.ok) boot(); });
+      };
+    });
+  }
+
+  // ---------- approvals with allowable / partial / reject (reason mandatory) / final after justification ----------
+  function approvalItem(x) {
+    var pend = /^PENDING/.test(x.status), just = x.status === 'JUSTIFIED';
+    var over = x.allowable != null && x.dayTotal != null && Number(x.allowable) < Number(x.dayTotal);
+    return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><div><b>' + esc(x.name) + '</b><small>' + esc(x.date) + ' · claimed ' + inr(x.dayTotal != null ? x.dayTotal : x.total) +
+      (x.allowable != null ? ' · allowable ' + inr(x.allowable) + (over ? ' · <b style="color:#b91c1c">minus ' + inr(x.minusIfAllowable) + '</b>' : '') : '') + '</small></div>' +
+      '<span class="pill ' + (/APPROVED/.test(x.status) ? 'ok' : /REJECT|PARTIAL/.test(x.status) ? 'bad' : 'warn') + '">' + esc(x.status) + '</span></div>' +
+      (x.reason ? '<small>Reason: ' + esc(x.reason) + '</small>' : '') + (x.justification ? '<small>Justification: ' + esc(x.justification) + '</small>' : '') +
+      (pend ? '<label class="f"><span>Reason (required for partial / reject)</span><input data-r="' + esc(x.id) + '"></label>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + (over ? '' : '<button ' + small('lime') + ' data-d="approve" data-id="' + esc(x.id) + '">✓ Approve</button>') +
+        '<button ' + small('navy') + ' data-d="partial" data-id="' + esc(x.id) + '">Approve allowable' + (x.allowable != null ? ' ' + inr(x.allowable) : '') + '</button>' +
+        '<button ' + small('danger') + ' data-d="reject" data-id="' + esc(x.id) + '">✕ Reject (flag)</button></div>' : '') +
+      (just ? '<label class="f"><span>Amount to approve (blank = full)</span><input data-fa="' + esc(x.id) + '" inputmode="decimal"></label><div style="display:flex;gap:6px;margin-top:6px">' +
+        '<button ' + small('lime') + ' data-f="1" data-id="' + esc(x.id) + '">Accept justification</button><button ' + small('danger') + ' data-f="0" data-id="' + esc(x.id) + '">Not accepted</button></div>' : '') + '</div>';
+  }
+  function bindApprovalActions(root, after) {
+    root.onclick = function (e) {
+      var b = e.target.closest('[data-d],[data-f]'); if (!b) return;
+      var id = b.getAttribute('data-id');
+      if (b.hasAttribute('data-d')) {
+        var r = root.querySelector('[data-r="' + id + '"]');
+        VenusAPI.post({ action: 'decideDay', submissionId: id, decision: b.getAttribute('data-d'), reason: r ? r.value : '' })
+          .then(function (res) { toast(res.ok ? res.status + (res.minus ? ' · minus ' + inr(res.minus) : '') : (res.errors || []).join(' ')); after(); });
+      } else {
+        var a = root.querySelector('[data-fa="' + id + '"]');
+        VenusAPI.post({ action: 'finalDecision', submissionId: id, accept: b.getAttribute('data-f') === '1', amount: a ? a.value : '' })
+          .then(function (res) { toast(res.ok ? res.status : (res.errors || []).join(' ')); after(); });
+      }
+    };
+  }
+
+  // ---------- manager dashboard + engineer report ----------
+  function viewDash() {
+    var parts = route.split('/'), sub = parts[1], email = decodeURIComponent(parts[2] || '');
+    if (sub === 'eng' && email) return viewEngineer(email);
+    app.innerHTML = '<div class="card"><h2>Manager dashboard</h2><div class="hint">Loading uploads…</div></div>';
+    VenusAPI.post({ action: 'managerDashboard', from: B._dashFrom || '', to: B._dashTo || '' }).then(function (r) {
+      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      app.innerHTML = '<div class="card"><h2>Manager dashboard</h2>' +
+        '<div style="display:flex;gap:8px"><label class="f" style="flex:1"><span>From</span><input type="date" id="dF" value="' + esc(r.from) + '"></label><label class="f" style="flex:1"><span>To</span><input type="date" id="dT" value="' + esc(r.to) + '"></label></div>' +
+        '<button ' + small('ghost') + ' id="dGo">Refresh</button></div>' +
+        '<div class="card"><h2>Waiting for decision (' + r.approvals.length + ')</h2><div class="list" id="dAppr">' + (r.approvals.map(approvalItem).join('') || '<div class="hint">Nothing pending.</div>') + '</div></div>' +
+        '<div class="card"><h2>Engineers</h2><div class="chips">' + r.engineers.map(function (e) { return '<button class="chip" data-eng="' + esc(e.email) + '">' + esc(e.name) + '</button>'; }).join('') + '</div></div>' +
+        '<div class="card"><h2>All uploads (' + r.uploads.length + (r.truncated ? '+' : '') + ')</h2><div class="list">' + r.uploads.map(function (u) {
+          return '<div class="item"><div><b>' + esc(u.name) + ' · ' + esc(u.type) + '</b><small>' + esc(u.date) + ' ' + esc(hhmm(u.at)) + ' · ' + esc([u.from, u.to].filter(Boolean).join(' → ')) +
+            (u.source && u.source !== 'NORMAL' ? ' · <b>' + esc(u.source) + '</b>' : '') + (u.flags ? ' · ⚠ ' + esc(u.flags) : '') + (u.bill ? ' · <a href="' + esc(u.bill) + '" target="_blank">bill</a>' : '') + '</small></div>' +
+            '<div style="text-align:right"><b>' + inr(u.claim) + '</b><br><small>' + esc(u.payMode || '') + '</small><span class="pill">' + esc(u.status) + '</span></div></div>';
+        }).join('') + '</div></div>';
+      $('dGo').onclick = function () { B._dashFrom = $('dF').value; B._dashTo = $('dT').value; viewDash(); };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-eng]'), function (b) { b.onclick = function () { go('dash/eng/' + encodeURIComponent(b.getAttribute('data-eng'))); }; });
+      bindApprovalActions($('dAppr'), viewDash);
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function viewEngineer(email) {
+    var month = B._engMonth || (B.today || '').slice(0, 7);
+    app.innerHTML = '<div class="card"><h2>Engineer report</h2><div class="hint">Loading…</div></div>';
+    VenusAPI.post({ action: 'engineerReport', targetEmail: email, month: month }).then(function (r) {
+      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      var total = r.breakdown.reduce(function (s, x) { return s + (Number(x[6]) || 0); }, 0);
+      app.innerHTML = '<div class="card"><button ' + small('ghost') + ' id="eBack">← Dashboard</button><h2 style="margin-top:10px">' + esc(r.engineer.name) + ' · ' + esc(r.engineer.employeeId) + '</h2>' +
+        '<label class="f"><span>Month (yyyy-MM or yyyy)</span><input id="eM" value="' + esc(r.month) + '"></label>' +
+        '<div class="kpi"><div><b>' + inr(total) + '</b><span class="hint">Claims</span></div><div><b>' + r.days.length + '</b><span class="hint">Days</span></div><div><b>' + inr((r.money && r.money.advances && r.money.advances.balance) || 0) + '</b><span class="hint">Advance bal.</span></div></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button ' + small('lime') + ' id="eCsv">Excel (CSV)</button><button ' + small('navy') + ' id="ePdf">PDF</button>' +
+        (r.fileUrl ? '<a ' + small('ghost') + ' href="' + esc(r.fileUrl) + '" target="_blank">Engineer Google Sheet (owner sign-in)</a>' : '') + '</div></div>' +
+        '<div class="card"><h2>Per-date breakdown</h2><div class="list">' + (r.breakdown.map(function (x) {
+          return '<div class="item"><div><b>' + esc(x[0]) + ' · ' + esc(x[1]) + '</b><small>' + esc([x[2], x[3]].filter(Boolean).join(' → ')) + (x[4] ? ' · ' + esc(x[4]) + ' km' : '') + (x[9] ? ' · ' + esc(x[9]) : '') + '</small></div><div style="text-align:right"><b>' + inr(x[6]) + '</b><br><small>' + esc(x[7]) + ' · ' + esc(x[8]) + '</small></div></div>';
+        }).join('') || '<div class="hint">No entries.</div>') + '</div></div>';
+      $('eBack').onclick = function () { go('dash'); };
+      $('eM').onchange = function () { B._engMonth = this.value; viewEngineer(email); };
+      $('eCsv').onclick = function () { downloadBlob('Venus-' + r.engineer.name.replace(/\W+/g, '_') + '-' + r.month + '.csv', 'text/csv;charset=utf-8', toCsv(r.headers, r.breakdown)); };
+      $('ePdf').onclick = function () {
+        toast('Building PDF…');
+        VenusAPI.post({ action: 'engineerPdf', targetEmail: email, month: r.month }).then(function (p) { if (!p.ok) { toast((p.errors || []).join(' ')); return; } downloadBlob(p.name, p.mime, p.base64, true); });
+      };
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  // ---------- frequent places (manager GST review) ----------
+  function viewPlaces() {
+    VenusAPI.post({ action: 'listPlaces' }).then(function (r) {
+      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      app.innerHTML = '<div class="card"><h2>Frequent places</h2><div class="hint">Saved automatically from engineer entries. Check the GST number/details and approve. No super-admin step.</div></div>' +
+        r.places.map(function (p) {
+          return '<div class="card"><div style="display:flex;justify-content:space-between"><b>' + esc(p.name) + '</b><span class="pill ' + (p.status === 'APPROVED' ? 'ok' : p.status === 'REJECTED' ? 'bad' : 'warn') + '">' + esc(p.status) + ' · ' + p.count + '×</span></div>' +
+            '<small class="hint">Last: ' + esc(p.lastEngineer || '') + ' ' + esc(p.lastSeen || '') + '</small>' +
+            '<label class="f"><span>GST number</span><input data-g="' + esc(p.id) + '" value="' + esc(p.gst || '') + '" placeholder="33ABCDE1234F1Z5"></label>' +
+            '<label class="f"><span>GST details / legal name</span><input data-gd="' + esc(p.id) + '" value="' + esc(p.gstDetails || '') + '"></label>' +
+            '<label class="f"><span>Address</span><input data-ad="' + esc(p.id) + '" value="' + esc(p.address || '') + '"></label>' +
+            '<div style="display:flex;gap:6px;margin-top:8px"><button ' + small('lime') + ' data-pv="APPROVED" data-id="' + esc(p.id) + '">Approve</button><button ' + small('danger') + ' data-pv="REJECTED" data-id="' + esc(p.id) + '">Not a real place</button></div></div>';
+        }).join('') || '<div class="card hint">No places yet.</div>';
+      app.onclick = function (e) {
+        var b = e.target.closest('[data-pv]'); if (!b) return;
+        var id = b.getAttribute('data-id'), v = function (a) { var el = app.querySelector('[' + a + '="' + id + '"]'); return el ? el.value : ''; };
+        VenusAPI.post({ action: 'reviewPlace', id: id, status: b.getAttribute('data-pv'), gst: v('data-g'), gstDetails: v('data-gd'), address: v('data-ad') })
+          .then(function (res) { toast(res.ok ? res.status : (res.errors || []).join(' ')); if (res.ok) { app.onclick = null; viewPlaces(); } });
+      };
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  // ---------- super admin: company-booked tickets + reject/flag alerts ----------
+  function viewSuper() {
+    VenusAPI.post({ action: 'superCompanyBooked' }).then(function (r) {
+      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      var months = Object.keys(r.byMonth).sort().map(function (k) { return { key: k, value: r.byMonth[k] }; });
+      var types = Object.keys(r.byType).map(function (k) { return { key: k, value: r.byType[k] }; }).sort(function (a, b) { return b.value - a.value; });
+      app.innerHTML = '<div class="card"><h2>Super admin · company-booked tickets</h2><div class="hint">Counted in totals, blocked from engineer claims. Add new tickets in Admin → Advances, EV, …, company tickets.</div>' +
+        '<h3>By month</h3>' + barChart(months) + '<h3>By type</h3>' + barChart(types) +
+        '<button ' + small('lime') + ' id="cbCsv" style="margin-top:8px">Excel (CSV)</button></div>' +
+        '<div class="card"><h2>Tickets</h2><div class="list">' + (r.rows.map(function (x) {
+          return '<div class="item"><div><b>' + esc(x.name) + ' · ' + esc(x.type) + '</b><small>' + esc(x.date) + ' · ' + esc(x.payMode) + ' · ' + esc(x.details || '') + ' · by ' + esc(x.by || '') + '</small></div><div><b>' + inr(x.amount) + '</b><br><span class="pill">COMPANY BOOKED</span></div></div>';
+        }).join('') || '<div class="hint">None yet.</div>') + '</div></div>' +
+        '<div class="card"><h2>Rejections & flags (only these reach the super admin)</h2><div class="list">' + (r.flags.map(function (n) {
+          return '<div class="item"><div><b>' + esc(n.title) + '</b><small>' + esc(n.at) + '</small><div style="font-size:13px;white-space:pre-wrap">' + esc(n.body) + '</div></div></div>';
+        }).join('') || '<div class="hint">No rejections or flags.</div>') + '</div></div>';
+      $('cbCsv').onclick = function () {
+        downloadBlob('Venus-company-booked.csv', 'text/csv;charset=utf-8', toCsv(['Date', 'Employee', 'Employee ID', 'Type', 'Amount', 'Pay mode', 'Details', 'By', 'Status'],
+          r.rows.map(function (x) { return [x.date, x.name, x.employeeId, x.type, x.amount, x.payMode, x.details, x.by, x.status]; })));
+      };
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  // ---------- admin: overview infographic, backdate requests, admin entry, engineer files ----------
+  function adminOverview() {
+    var y = (B.today || '').slice(0, 4);
+    $('adminBody').innerHTML = '<div class="card"><h2>All employees overview</h2><div class="hint">Loading…</div></div>';
+    VenusAPI.post({ action: 'adminOverview', from: B._ovFrom || (y + '-01-01'), to: B._ovTo || B.today }).then(function (r) {
+      if (!r.ok) { toast((r.errors || []).join(' ')); return; }
+      $('adminBody').innerHTML = '<div class="card"><h2>All employees overview</h2>' +
+        '<div style="display:flex;gap:8px"><label class="f" style="flex:1"><span>From</span><input type="date" id="oF" value="' + esc(r.from) + '"></label><label class="f" style="flex:1"><span>To</span><input type="date" id="oT" value="' + esc(r.to) + '"></label></div>' +
+        '<button ' + small('ghost') + ' id="oGo">Refresh</button>' +
+        '<div class="kpi"><div><b>' + inr(r.total) + '</b><span class="hint">Claims</span></div><div><b>' + inr(r.companyPaid) + '</b><span class="hint">Company-paid lines</span></div><div><b>' + inr(r.companyBooked) + '</b><span class="hint">Company-booked</span></div></div>' +
+        (r.highest ? '<div class="banner info" style="margin-top:10px">🏆 Highest spender: <b>' + esc(r.highest.name) + '</b> — ' + inr(r.highest.claims) + '</div>' : '') + '</div>' +
+        '<div class="card"><h2>Totals by mode</h2>' + barChart(r.byMode) + '</div>' +
+        '<div class="card"><h2>Spend per engineer</h2>' + barChart(r.byEmployee.map(function (e) { return { key: e.name, value: e.claims }; }), { max: 25, highlight: true }) + '</div>' +
+        '<div class="card"><h2>Daily trend (last 60 days in range)</h2>' + lineChart(r.daily) + '</div>' +
+        '<div class="card"><h2>Monthly trend</h2>' + barChart(r.monthly, { max: 24 }) + '</div>';
+      $('oGo').onclick = function () { B._ovFrom = $('oF').value; B._ovTo = $('oT').value; adminOverview(); };
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  function adminBackdates() {
+    VenusAPI.post({ action: 'adminBackdateList' }).then(function (r) {
+      $('adminBody').innerHTML = '<div class="card"><h2>Backdate / re-edit requests</h2><div class="hint">Grant a 1–60 minute window. Max 3 days per engineer per month (checked again on grant). Forgotten bills: use Admin entry.</div><div class="list" id="bdl">' +
+        ((r.rows || []).map(function (x) {
+          var open = String(x.status).toUpperCase() === 'REQUESTED';
+          return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><b>' + esc(x.name) + ' · ' + esc(x.date) + ' · ' + esc(x.kind) + '</b><span class="pill ' + (open ? 'warn' : 'neutral') + '">' + esc(x.status) + '</span></div>' +
+            '<small>' + esc(x.reason || '') + ' · used this month ' + x.usedThisMonth + '/3' + (x.expiresAt ? ' · until ' + esc(x.expiresAt) : '') + '</small>' +
+            (open ? '<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input data-min="' + esc(x.id) + '" inputmode="numeric" value="15" style="width:70px"> min <button ' + small('lime') + ' data-g="' + esc(x.id) + '">Grant</button><button ' + small('danger') + ' data-x="' + esc(x.id) + '">Deny</button></div>' : '') + '</div>';
+        }).join('') || '<div class="hint">No requests.</div>') + '</div></div>' +
+        '<div class="card"><h2>Grant directly</h2><label class="f"><span>Engineer email</span><input id="gE"></label><label class="f"><span>Date</span><input id="gD" type="date"></label>' +
+        '<label class="f"><span>Minutes (1–60)</span><input id="gM" value="15" inputmode="numeric"></label><button class="btn navy" id="gGo" style="margin-top:8px">Grant window</button></div>';
+      $('bdl').onclick = function (e) {
+        var g = e.target.closest('[data-g]'), x = e.target.closest('[data-x]');
+        if (g) { var id = g.getAttribute('data-g'); VenusAPI.post({ action: 'adminGrantBackdate', id: id, minutes: Number(document.querySelector('[data-min="' + id + '"]').value) }).then(function (res) { toast(res.ok ? 'Open until ' + res.expiresAt : (res.errors || []).join(' ')); adminBackdates(); }); }
+        if (x) { var note = prompt('Reason for denying?') || ''; VenusAPI.post({ action: 'adminDenyBackdate', id: x.getAttribute('data-x'), note: note }).then(function () { adminBackdates(); }); }
+      };
+      $('gGo').onclick = function () { VenusAPI.post({ action: 'adminGrantBackdate', targetEmail: $('gE').value, date: $('gD').value, minutes: Number($('gM').value) }).then(function (res) { toast(res.ok ? 'Open until ' + res.expiresAt : (res.errors || []).join(' ')); adminBackdates(); }); };
+    });
+  }
+
+  function adminEntry() {
+    var types = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'Food', 'DA', 'Other', 'EXTRA'];
+    $('adminBody').innerHTML = '<div class="card"><h2>Admin entry (flagged ADMIN ENTRY)</h2><div class="hint">Enter from the details the engineer sent. Only admins / super admin can add a forgotten bill.</div>' +
+      '<label class="f"><span>Engineer email</span><input id="aeE"></label><label class="f"><span>Date</span><input id="aeD" type="date"></label>' +
+      '<label class="f"><span>Type</span><select id="aeT">' + types.map(function (t) { return '<option>' + t + '</option>'; }).join('') + '</select></label>' +
+      '<label class="f"><span>From</span><input id="aeF"></label><label class="f"><span>To</span><input id="aeTo"></label>' +
+      '<div id="aeOdo"><label class="f"><span>Opening KM</span><input id="aeO" inputmode="numeric"></label><label class="f"><span>Closing KM</span><input id="aeC" inputmode="numeric"></label></div>' +
+      '<div id="aeAmt" hidden><label class="f"><span>Amount ₹</span><input id="aeA" inputmode="decimal"></label></div>' +
+      '<label class="f"><span>Pay mode</span><select id="aeP"><option>Own money</option><option>Company cash</option><option>Company credit card</option></select></label>' +
+      '<label class="f"><span>Bill link (Drive URL, optional)</span><input id="aeB"></label>' +
+      '<label class="f"><span>Details</span><input id="aeN"></label>' +
+      '<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aeFB" style="width:auto;min-height:0"> Forgotten bill</label>' +
+      '<button class="btn lime" id="aeGo" style="margin-top:10px">Save admin entry</button></div>';
+    var paint = function () { var t = $('aeT').value, bike = t === 'Bike' || t === 'Car'; $('aeOdo').hidden = !bike; $('aeAmt').hidden = bike; };
+    $('aeT').onchange = paint; paint();
+    $('aeGo').onclick = function () {
+      VenusAPI.post({ action: 'adminAddEntry', targetEmail: $('aeE').value, date: $('aeD').value, type: $('aeT').value, from: $('aeF').value, to: $('aeTo').value,
+        openingOdo: $('aeO').value, closingOdo: $('aeC').value, amount: $('aeA').value, payMode: $('aeP').value, billUrl: $('aeB').value, details: $('aeN').value, forgottenBill: $('aeFB').checked })
+        .then(function (r) { toast(r.ok ? r.kind + ' saved ' + inr(r.amount) : (r.errors || []).join(' ')); });
+    };
+  }
+
+  function adminFiles() {
+    $('adminBody').innerHTML = '<div class="card"><h2>One Google Sheet per engineer</h2><div class="hint">Files live in “Venus Engineer Files” in iamramachandransvg@gmail.com’s Drive and are NOT shared. Page 1 = every entry this year; page 2 = per-date breakdown. Refreshed nightly at day close and when an engineer is added.</div>' +
+      '<button class="btn lime" id="fSync" style="margin-top:10px">Create / refresh all files now</button><div id="fOut" class="list"></div></div>';
+    $('fSync').onclick = function () {
+      toast('Working… this can take a minute');
+      VenusAPI.post({ action: 'adminSyncEngineerFiles' }).then(function (r) {
+        if (!r.ok) { toast((r.errors || []).join(' ')); return; }
+        $('fOut').innerHTML = '<div class="hint">Folder: <a href="' + esc(r.folderUrl) + '" target="_blank">open (owner sign-in)</a>' + (r.partial ? ' · partial, run again' : '') + '</div>' +
+          r.files.map(function (f) { return '<div class="item"><div><b>' + esc(f.name) + '</b></div><a href="' + esc(f.url) + '" target="_blank">open</a></div>'; }).join('') +
+          r.errors.map(function (x) { return '<div class="banner bad">' + esc(x) + '</div>'; }).join('');
+      });
+    };
   }
 
   // ---------- photos: live getUserMedia only; file picker is a flagged fallback ----------

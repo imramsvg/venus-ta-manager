@@ -95,7 +95,10 @@
       '<div><b>' + esc(B.employee.name) + '</b><div class="hint">' + esc(B.employee.designation || B.employee.role) + ' · ' + esc(B.employee.email) + '</div></div></div>' +
       '<div class="kpi"><div><b>' + (B.todayTripCount || 0) + ' / ' + (B.settings.MAX_TRIPS || 10) + '</b><span class="hint">Trips today</span></div>' +
       '<div><b>' + inr((trips || []).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0)) + '</b><span class="hint">Today claim</span></div>' +
-      '<div><b>₹' + B.rates.Bike + '/₹' + B.rates.Car + '</b><span class="hint">Bike / Car km</span></div></div></div>' +
+      '<div><b>₹' + B.rates.Bike + '/₹' + B.rates.Car + '</b><span class="hint">Bike / Car km</span></div></div>' +
+      (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">Advance balance (advances − claims)</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">EV credit balance</span></div></div>' : '') +
+      ((B.deviceBinding && B.deviceBinding.required && !B.deviceBinding.ok) ? '<div class="banner warn">' + esc((B.deviceBinding.errors && B.deviceBinding.errors[0]) || 'This device is waiting for super-admin approval. Binding is soft (stored on the phone).') + '</div>' : '') +
+      '</div>' +
       '<div class="card"><h2>Today · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
       (trips.length ? trips.map(tripRow).join('') : '<div class="hint">No trips yet. Tap + Trip after each visit. / இன்னும் பயணம் இல்லை.</div>') +
       '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ New trip / புதிய பயணம்</button></div>';
@@ -122,7 +125,9 @@
       (B.lateApproval ? '<label class="f" style="display:flex;align-items:center;justify-content:space-between"><span>Attach to ' + esc(B.lateApproval.date) + ' (late approval)</span><input type="checkbox" id="lateBox" checked style="width:auto;min-height:0"></label>' : '') +
       '<div id="formArea"></div></div>';
     var box = $('modes');
-    (B.modes || ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight']).forEach(function (m) {
+    var modeList = (B.modes || []).concat(B.expenseTypes || []).filter(function (m, i, a) { return a.indexOf(m) === i; });
+    if (!modeList.length) modeList = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'Food', 'DA', 'Other', 'EXTRA'];
+    modeList.forEach(function (m) {
       var b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = m; b.onclick = function () { draft.mode = m; paintModes(); formForMode(); };
       box.appendChild(b);
     });
@@ -131,15 +136,107 @@
 
   function formForMode() {
     var area = $('formArea'); if (!area) return;
+    var optionalStart = /^(Auto|Taxi|Bus|Train|Flight|Petrol|EV Charging)$/.test(draft.mode);
     if (draft.mode === 'Bike' || draft.mode === 'Car') {
-      area.innerHTML = '<div class="banner info">For ' + esc(draft.mode) + ', first <b>Save trip (temporary)</b> with the opening odometer, live photo and start GPS. When the visit ends, open the app again and add the closing reading. / முதலில் Save trip, முடிவில் End trip.</div>' +
+      area.innerHTML = '<div class="banner info">For ' + esc(draft.mode) + ', first start the trip with destination and a live opening odometer photo. At the site, end the trip with the closing photo. / முதலில் Start trip, தளத்தில் End trip.</div>' +
         '<button class="btn navy" id="toStart">Start ' + esc(draft.mode) + ' trip</button>';
       $('toStart').onclick = function () { draft.vehicle = draft.mode; go('start'); };
       return;
     }
-    area.innerHTML = fieldsHtml(false) + '<button class="btn lime" id="submitTrip">Save trip / பயணம் சேமி</button>';
-    bindFields(area, false);
-    $('submitTrip').onclick = function () { submitPublic(); };
+    if (optionalStart) {
+      area.innerHTML = '<div class="banner info">Optional: start the trip now to lock GPS, then end it later with the bill. Or enter it in one step below. / விருப்ப தொடக்கம்.</div>' +
+        '<button class="btn navy" id="toStart" style="margin-bottom:10px">Start trip (GPS) / பயணம் தொடங்கு</button>' +
+        fieldsHtml(false) + '<button class="btn lime" id="submitTrip">Save in one step / ஒரே படி</button>';
+      $('toStart').onclick = function () { draft.vehicle = draft.mode; draft.skipOdo = true; go('start'); };
+      bindFields(area, false);
+      $('submitTrip').onclick = function () { submitPublic(); };
+      return;
+    }
+    area.innerHTML = expenseHtml() + '<button class="btn lime" id="submitTrip">Save expense / செலவு சேமி</button>';
+    bindExpense();
+    $('submitTrip').onclick = function () { submitExpense(); };
+  }
+  function payModeHtml() {
+    var modes = B.payModes || ['Own money', 'Company cash', 'Company credit card'];
+    draft.payMode = draft.payMode || 'Own money';
+    return '<div class="lab">Pay mode / செலுத்தும் முறை</div><div class="chips" id="payModes">' + modes.map(function (m) {
+      return '<button class="chip' + (m === draft.payMode ? ' on' : '') + '" type="button" data-pm="' + esc(m) + '">' + esc(m) + '</button>';
+    }).join('') + '</div><div class="hint">Only <b>Own money</b> is claimable reimbursement. Company cash / credit card are shown as company-paid. / சொந்த பணம் மட்டுமே கோரல்.</div>';
+  }
+  function expenseHtml() {
+    var evOpts = (B.evRates || []).map(function (r) { return '<option value="' + esc(r.location) + '"' + (draft.evLocation === r.location ? ' selected' : '') + '>' + esc(r.location) + ' · ₹' + esc(r.rate) + '/unit</option>'; }).join('');
+    var stOpts = (B.states || []).map(function (s) { return '<option' + (draft.daState === s ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
+    var people = ((B._adminEmployees) || (B.colleagues) || []).concat([B.employee]).filter(function (e, i, a) { return e && a.findIndex(function (x) { return x.email === e.email; }) === i; });
+    return payModeHtml() +
+      (draft.mode === 'EV Charging' ? '<label class="f"><span>Charging location</span><select id="evLocation"><option value="">Select / தேர்வு</option>' + evOpts + '</select></label>' +
+        '<label class="f"><span>Units</span><input id="evUnits" inputmode="decimal" value="' + esc(draft.evUnits || '') + '"></label><div class="hint" id="evHint"></div>' :
+       draft.mode === 'DA' ? '<label class="f"><span>State / UT</span><select id="daState"><option value="">Select state</option>' + stOpts + '</select></label><div class="hint">Your DA rate is filled automatically. / DA வீதம் தானாக வரும்.</div>' :
+       '<label class="f"><span>Amount ₹ (numbers only)</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"></label>') +
+      ((draft.mode === 'Lodge' || draft.mode === 'Food') ? '<div class="lab">Shared stay? / பகிர்ந்த தங்குமிடம்</div><label class="f" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="sharedOn" style="width:auto;min-height:0"' + (draft.sharedOn ? ' checked' : '') + '> Yes, lodge/food was shared</label><div id="shareBox" class="share-list"></div>' : '') +
+      '<label class="f"><span>Notes</span><input id="notes" value="' + esc(draft.notes || '') + '"></label>' +
+      ((draft.mode === 'Lodge' && B.lodgeLimit) ? '<div class="hint">Your lodge limit: ₹' + esc(B.lodgeLimit) + '</div>' : '');
+  }
+  function bindExpense() {
+    bindPayMode();
+    ['amount', 'evUnits', 'notes'].forEach(function (k) {
+      var el = $(k); if (el) el.addEventListener('input', function () { draft[k] = el.value; if (k === 'evUnits') evHint(); });
+    });
+    if ($('evLocation')) $('evLocation').onchange = function () { draft.evLocation = this.value; evHint(); };
+    if ($('daState')) $('daState').onchange = function () { draft.daState = this.value; };
+    var sh = $('sharedOn');
+    if (sh) sh.onchange = function () { draft.sharedOn = sh.checked; renderShare(); };
+    evHint(); renderShare();
+  }
+  function evHint() {
+    var h = $('evHint'); if (!h) return;
+    var loc = (B.evRates || []).filter(function (r) { return r.location === draft.evLocation; })[0];
+    var u = Number(draft.evUnits);
+    if (loc && u) h.textContent = 'Amount = ' + u + ' × ₹' + loc.rate + ' = ₹' + Math.round(u * loc.rate * 100) / 100;
+    else h.textContent = loc ? 'Rate ₹' + loc.rate + ' / unit' : 'Pick a location set by admin.';
+  }
+  function renderShare() {
+    var box = $('shareBox'); if (!box) return;
+    if (!draft.sharedOn) { box.innerHTML = ''; return; }
+    VenusAPI.post({ action: 'adminEmployees' }).then(function (r) {
+      var rows = (r && r.employees) || [];
+      B.colleagues = rows;
+      box.innerHTML = '<div class="hint">Who is sharing, and who paid? The payer claims the full amount; others get a company-paid / shared info row they cannot claim.</div>' +
+        rows.map(function (e) {
+          return '<label><input type="checkbox" data-share="' + esc(e.email) + '" ' + ((draft.sharers || []).indexOf(e.email) >= 0 ? 'checked' : '') + '> ' + esc(e.name) + '</label>';
+        }).join('') +
+        '<label class="f"><span>Who paid?</span><select id="payerEmail">' + rows.map(function (e) {
+          return '<option value="' + esc(e.email) + '"' + ((draft.payerEmail || B.employee.email) === e.email ? ' selected' : '') + '>' + esc(e.name) + '</option>';
+        }).join('') + '</select></label>';
+      box.onchange = function (ev) {
+        var t = ev.target;
+        if (t && t.getAttribute('data-share')) {
+          draft.sharers = Array.prototype.map.call(box.querySelectorAll('[data-share]:checked'), function (c) { return c.getAttribute('data-share'); });
+        }
+        if ($('payerEmail')) draft.payerEmail = $('payerEmail').value;
+      };
+    }).catch(function () { box.innerHTML = '<div class="hint">Could not load employees for sharing (admin list). You can still save without sharing.</div>'; });
+  }
+  function bindPayMode() {
+    var box = $('payModes'); if (!box) return;
+    box.onclick = function (e) {
+      var b = e.target.closest('[data-pm]'); if (!b) return;
+      draft.payMode = b.getAttribute('data-pm');
+      Array.prototype.forEach.call(box.children, function (c) { c.classList.toggle('on', c.getAttribute('data-pm') === draft.payMode); });
+    };
+  }
+  function submitExpense() {
+    var body = { action: 'submitExpense', clientId: draft.clientId || uuid(), expense: {
+      type: draft.mode, amount: draft.amount, payMode: draft.payMode || 'Own money', notes: draft.notes, capturedAt: draft.capturedAt || istNow(),
+      evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState, date: (draft.attachYesterday && B.lateApproval) ? B.lateApproval.date : B.today,
+      sharers: (draft.sharedOn && draft.sharers) ? (B.colleagues || []).filter(function (e) { return draft.sharers.indexOf(e.email) >= 0; }) : [],
+      payerEmail: draft.payerEmail
+    } };
+    sendOrQueue('submitExpense', body).then(function (res) {
+      var r = res.result || res;
+      if (r && r.ok) { toast('Saved ' + inr(r.charge || r.amount) + (r.warnings && r.warnings.length ? ' · ' + r.warnings.join(', ') : '')); go('home'); boot(); }
+      else if (res.queued) { toast('Saved offline'); go('home'); }
+      else toast(((r && r.errors) || ['Not saved']).join('\n'));
+    }).catch(function (e) { toast(e.message); });
   }
 
   function fieldsHtml(isEnd) {
@@ -152,7 +249,7 @@
       (isEnd || (draft.mode !== 'Bike' && draft.mode !== 'Car') ? '<label class="f"><span>Bill amount ₹ (numbers only)</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"><div class="hint" id="amtHint"></div></label>' +
         '<div class="lab">Bill photo (live camera) / பில் புகைப்படம்</div><div class="photo"><button class="cam" type="button" id="camBill">📷 Take photo</button><input id="fileBill" type="file" accept="image/*" capture="environment" hidden><div id="thumbBill"></div></div>' +
         '<div class="hint">Please use the live camera. A photo picked from the gallery may be flagged if it is old (the phone often still allows the library — we cannot fully block it on iOS/Android). / நேரடி கேமராவைப் பயன்படுத்தவும்.</div>' : '') +
-      '<div class="hint" id="gpsHint"></div>';
+      payModeHtml() + '<div class="hint" id="gpsHint"></div>';
   }
   function bindFields(root, isEnd) {
     ['startPlace', 'endPlace', 'customerName', 'customerPlace', 'customerPhone', 'customerEmail', 'amount'].forEach(function (k) {
@@ -164,7 +261,8 @@
       });
     });
     var cam = $('camBill'); if (cam) cam.onclick = function () { takePhoto('bill'); };
-    var fb = $('fileBill'); if (fb) fb.addEventListener('change', function () { if (fb.files[0]) ingestFile(fb.files[0], 'bill'); fb.value = ''; });
+    var fb = $('fileBill'); if (fb) fb.addEventListener('change', function () { if (fb.files[0]) ingestFile(fb.files[0], 'bill', 'file-fallback'); fb.value = ''; });
+    bindPayMode();
     warnAmount();
   }
   function warnAmount() {
@@ -204,7 +302,7 @@
       '<button class="btn navy" id="saveStart" style="margin-top:14px">💾 Save trip (temporary) / பயணம் சேமி</button>' +
       '<button class="btn ghost" id="back" style="margin-top:8px">Back</button></div>';
     $('camOpen').onclick = function () { takePhoto('open'); };
-    $('fileOpen').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'open'); this.value = ''; });
+    $('fileOpen').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'open', 'file-fallback'); this.value = ''; });
     $('openingOdo').oninput = function () { draft.openingOdo = this.value; };
     $('startPlace').oninput = function () { draft.startPlace = this.value; };
     $('endPlace').oninput = function () { draft.endPlace = this.value; };
@@ -228,7 +326,7 @@
     bindFields(app, true);
     $('closingOdo').oninput = function () { draft.closingOdo = this.value; };
     $('camClose').onclick = function () { takePhoto('close'); };
-    $('fileClose').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'close'); this.value = ''; });
+    $('fileClose').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'close', 'file-fallback'); this.value = ''; });
     $('submitTrip').onclick = submitPublic;
     $('cancelTrip').onclick = function () {
       if (!confirm('Cancel this saved trip?')) return;
@@ -267,6 +365,7 @@
       '<button class="btn ghost" id="aSet" style="margin-top:8px">Rates & settings / கட்டணம்</button>' +
       '<button class="btn ghost" id="aLate" style="margin-top:8px">Late-entry approvals / தாமத அனுமதி</button>' +
       '<button class="btn ghost" id="aAppr" style="margin-top:8px">Approvals / ஒப்புதல்</button>' +
+      '<button class="btn ghost" id="aMore" style="margin-top:8px">Advances, EV, DA, lodge, company tickets, devices</button>' +
       '<button class="btn ghost" id="aRep" style="margin-top:8px">Download Excel / month report</button></div>' +
       '<div id="adminBody"></div>';
     $('aEmp').onclick = adminEmployees;
@@ -274,6 +373,7 @@
     $('aLate').onclick = adminLate;
     $('aAppr').onclick = adminApprovals;
     $('aRep').onclick = adminReports;
+    $('aMore').onclick = adminMore;
   }
 
   function adminEmployees() {
@@ -352,6 +452,87 @@
       };
     });
   }
+
+  function adminMore() {
+    VenusAPI.post({ action: 'adminTabData' }).then(function (r) {
+      if (!r.ok) { toast((r.errors || []).join(' ')); return; }
+      var emps = r.employees || [];
+      var empOpts = emps.map(function (e) { return '<option value="' + esc(e.email) + '">' + esc(e.name) + ' · ' + esc(e.employee_id || '') + '</option>'; }).join('');
+      var stOpts = (r.states || []).map(function (s) { return '<option>' + esc(s) + '</option>'; }).join('');
+      function moneyLine(e) {
+        var m = e.money || {}, a = m.advances || {}, ev = m.ev || {};
+        return 'claims ' + inr(m.claims) + ' · advance bal ' + inr(a.balance) + ' · EV bal ' + inr(ev.balance) + (e.status && e.status !== 'ACTIVE' ? ' · ' + e.status : '');
+      }
+      $('adminBody').innerHTML = '<div class="card"><h2>All engineers — advances & balances</h2><div class="list">' + emps.map(function (e) {
+        return '<div class="item"><div><b>' + esc(e.name) + '</b><small>' + esc(e.email) + ' · ' + esc(e.employee_id || '') + ' · ' + esc(e.role) + '<br>' + moneyLine(e) + '</small></div></div>';
+      }).join('') + '</div></div>' +
+        '<div class="card"><h2>Weekly advance</h2>' +
+        '<label class="f"><span>Engineer</span><select id="advE">' + empOpts + '</select></label>' +
+        '<label class="f"><span>Week start</span><input id="advW" type="date"></label>' +
+        '<label class="f"><span>Amount ₹</span><input id="advA" inputmode="decimal"></label>' +
+        '<label class="f"><span>Note</span><input id="advN"></label>' +
+        '<button class="btn lime" id="advS" style="margin-top:10px">Save advance</button></div>' +
+        '<div class="card"><h2>EV rates & credit</h2>' +
+        '<label class="f"><span>Location</span><input id="evL"></label><label class="f"><span>₹ / unit (14–30 usual)</span><input id="evR" inputmode="decimal"></label>' +
+        '<button class="btn navy" id="evRS" style="margin-top:8px">Save EV rate</button>' +
+        '<label class="f"><span>EV credit to</span><select id="evCE">' + empOpts + '</select></label>' +
+        '<label class="f"><span>Credit ₹ (e.g. 6000)</span><input id="evCA" inputmode="decimal"></label>' +
+        '<button class="btn lime" id="evCS" style="margin-top:8px">Save EV credit</button></div>' +
+        '<div class="card"><h2>DA rates (all states/UTs)</h2>' +
+        '<label class="f"><span>Engineer (or * default)</span><input id="daE" placeholder="email or *"></label>' +
+        '<label class="f"><span>State / UT</span><select id="daS"><option value="*">* default</option>' + stOpts + '</select></label>' +
+        '<label class="f"><span>Rate ₹</span><input id="daR" inputmode="decimal"></label>' +
+        '<button class="btn lime" id="daSave" style="margin-top:8px">Save DA rate</button></div>' +
+        '<div class="card"><h2>Lodge limits</h2>' +
+        '<label class="f"><span>Engineer email or *</span><input id="lgE"></label>' +
+        '<label class="f"><span>Limit ₹</span><input id="lgL" inputmode="decimal"></label>' +
+        '<button class="btn lime" id="lgS" style="margin-top:8px">Save lodge limit</button></div>' +
+        '<div class="card"><h2>Company-booked tickets</h2>' +
+        '<label class="f"><span>Engineer</span><select id="cbE">' + empOpts + '</select></label>' +
+        '<label class="f"><span>Date</span><input id="cbD" type="date"></label>' +
+        '<label class="f"><span>Type</span><select id="cbT"><option>Flight</option><option>Train</option><option>Bus</option><option>Taxi</option></select></label>' +
+        '<label class="f"><span>Amount ₹</span><input id="cbA" inputmode="decimal"></label>' +
+        '<label class="f"><span>Pay mode</span><select id="cbP"><option>Company cash</option><option>Company credit card</option></select></label>' +
+        '<label class="f"><span>Details</span><input id="cbN"></label>' +
+        '<button class="btn lime" id="cbS" style="margin-top:8px">Save company-booked ticket</button></div>' +
+        (B.employee.superAdmin ? '<div class="card"><h2>Block / archive engineer</h2><div class="hint">History is copied to Archive tabs and live sheets are renamed, not deleted. The token stops working. A later hire with the same mobile gets a new employee ID and new sheets.</div>' +
+        '<label class="f"><span>Engineer</span><select id="blE">' + empOpts + '</select></label>' +
+        '<label class="f"><span>Resignation date</span><input id="blD" type="date"></label>' +
+        '<label class="f"><span>Reason</span><input id="blR"></label>' +
+        '<button class="btn danger" id="blS" style="margin-top:8px">Block and archive</button></div>' +
+        '<div class="card"><h2>Roles</h2><div class="hint">Super admin can add or remove super admins and admins. Admins still sign in only with their personal link.</div>' +
+        '<label class="f"><span>Engineer</span><select id="rlE">' + empOpts + '</select></label>' +
+        '<label class="f"><span>Role</span><select id="rlR"><option value="">(keep)</option><option>service_engineer</option><option>service_manager</option><option>accounts</option><option>technical_head</option><option>owner</option></select></label>' +
+        '<label class="f"><span>Admin</span><select id="rlA"><option value="">(keep)</option><option value="Y">Yes</option><option value="N">No</option></select></label>' +
+        '<label class="f"><span>Super admin</span><select id="rlS"><option value="">(keep)</option><option value="Y">Yes</option><option value="N">No</option></select></label>' +
+        '<button class="btn lime" id="rlGo" style="margin-top:8px">Save role</button></div>' +
+        '<div class="card"><h2>Devices (soft binding)</h2><div class="hint">The device id lives in the phone localStorage and can be copied. Only super-admin devices are bound. A second device stays pending until approved here.</div><div class="list">' + (r.devices || []).map(function (d) {
+          var did = d['Device ID'] || d.device_id || '';
+          return '<div class="item"><div><b>' + esc(did) + '</b><small>' + esc(d.Email || d.email) + ' · ' + esc(d.Status || d.status) + '</small></div><div><button class="btn navy dev-ok" data-id="' + esc(did) + '">Approve</button> <button class="btn ghost dev-no" data-id="' + esc(did) + '">Revoke</button></div></div>';
+        }).join('') + '</div></div>' : '<div class="hint">Block, device approval and some writes need a registered super-admin device.</div>');
+      function postA(body) { return VenusAPI.post(body).then(function (res) { if (!res.ok) toast((res.errors || ['Failed']).join(' ')); else { toast('Saved'); adminMore(); } }); }
+      $('advS').onclick = function () { postA({ action: 'adminSaveAdvance', targetEmail: $('advE').value, weekStart: $('advW').value, amount: $('advA').value, note: $('advN').value }); };
+      $('evRS').onclick = function () { postA({ action: 'adminSaveEvRate', location: $('evL').value, rate: $('evR').value }); };
+      $('evCS').onclick = function () { postA({ action: 'adminSaveEvCredit', targetEmail: $('evCE').value, amount: $('evCA').value }); };
+      $('daSave').onclick = function () { postA({ action: 'adminSaveDaRate', targetEmail: $('daE').value || '*', state: $('daS').value, rate: $('daR').value }); };
+      $('lgS').onclick = function () { postA({ action: 'adminSaveLodgeLimit', targetEmail: $('lgE').value || '*', limit: $('lgL').value }); };
+      $('cbS').onclick = function () { postA({ action: 'adminSaveCompanyBooked', targetEmail: $('cbE').value, date: $('cbD').value, type: $('cbT').value, amount: $('cbA').value, payMode: $('cbP').value, details: $('cbN').value }); };
+      if ($('blS')) $('blS').onclick = function () {
+        if (!confirm('Archive this engineer history and revoke their link? Data is not deleted.')) return;
+        postA({ action: 'adminBlockEmployee', targetEmail: $('blE').value, resignedOn: $('blD').value, reason: $('blR').value });
+      };
+      if ($('rlGo')) $('rlGo').onclick = function () {
+        postA({ action: 'adminSetRole', targetEmail: $('rlE').value, role: $('rlR').value, admin: $('rlA').value, superAdmin: $('rlS').value });
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('.dev-ok'), function (b) {
+        b.onclick = function () { postA({ action: 'adminApproveDevice', targetDeviceId: b.getAttribute('data-id') }); };
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.dev-no'), function (b) {
+        b.onclick = function () { postA({ action: 'adminRevokeDevice', targetDeviceId: b.getAttribute('data-id') }); };
+      });
+    }).catch(function (e) { toast(e.message); });
+  }
+
   function adminReports() {
     var month = (B.today || '').slice(0, 7);
     $('adminBody').innerHTML = '<div class="card"><h2>Reports</h2>' +
@@ -370,32 +551,34 @@
     $('rbook').onclick = function () { VenusAPI.post({ action: 'adminWorkbook', emailToOwner: $('remail').checked }).then(function (r) { show(r, 'Workbook'); }); };
   }
 
-  // ---------- photos (live camera preferred; file input is the fallback) ----------
+  // ---------- photos: live getUserMedia only; file picker is a flagged fallback ----------
   function takePhoto(kind) {
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      var ov = document.createElement('div'); ov.className = 'viewfinder';
-      ov.innerHTML = '<video autoplay playsinline></video><div class="bar"><button class="btn lime" id="shutter">Capture</button><button class="btn ghost" id="cancelCam">Cancel</button></div>';
-      document.body.appendChild(ov);
-      var video = ov.querySelector('video'), stream;
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }).then(function (s) {
-        stream = s; video.srcObject = s;
-      }).catch(function () { ov.remove(); fallbackFile(kind); });
-      ov.querySelector('#cancelCam').onclick = function () { if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); ov.remove(); };
-      ov.querySelector('#shutter').onclick = function () {
-        var c = document.createElement('canvas'); c.width = video.videoWidth; c.height = video.videoHeight;
-        c.getContext('2d').drawImage(video, 0, 0);
-        if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); ov.remove();
-        ingestDataUrl(c.toDataURL('image/jpeg', 0.8), kind, { exifTime: '', fileTime: istNow() });
-      };
+    if (window.VenusCamera) {
+      VenusCamera.take(function (dataUrl, metrics, source) {
+        ingestDataUrl(dataUrl, kind, { exifTime: '', fileTime: istNow(), photoSource: source, clarity: metrics });
+      }, function () {
+        toast('Live camera unavailable — using the phone camera capture (gallery cannot be fully blocked). This will be flagged.');
+        fallbackFile(kind);
+      });
     } else fallbackFile(kind);
   }
   function fallbackFile(kind) {
     var id = kind === 'open' ? 'fileOpen' : kind === 'close' ? 'fileClose' : 'fileBill';
     var el = $(id); if (el) el.click(); else toast('Camera not available');
   }
-  function ingestFile(file, kind) {
+  function ingestFile(file, kind, source) {
     var reader = new FileReader();
-    reader.onload = function () { ingestDataUrl(reader.result, kind, { exifTime: '', fileTime: file.lastModified ? new Date(file.lastModified + 330 * 60000).toISOString().slice(0, 19).replace('T', ' ') : istNow() }); };
+    reader.onload = function () {
+      var url = reader.result;
+      var meta = { exifTime: '', fileTime: file.lastModified ? new Date(file.lastModified + 330 * 60000).toISOString().slice(0, 19).replace('T', ' ') : istNow(), photoSource: source || (window.VenusCamera && VenusCamera.flagFallback()) || 'file-fallback' };
+      if (window.VenusCamera) {
+        VenusCamera.metricsFromDataUrl(url, function (m) {
+          if (!m.ok && !m.skipped) { toast('Photo unclear (' + m.reasons.join(', ') + '), retake / புகைப்படம் தெளிவாக இல்லை, மீண்டும் எடுக்கவும்.'); return; }
+          meta.clarity = m;
+          ingestDataUrl(url, kind, meta);
+        });
+      } else ingestDataUrl(url, kind, meta);
+    };
     reader.readAsDataURL(file);
   }
   function ingestDataUrl(dataUrl, kind, meta) {
@@ -416,7 +599,10 @@
       sendOrQueue('uploadPhoto', { action: 'uploadPhoto', kind: kind === 'open' ? 'odo_open' : kind === 'close' ? 'odo_close' : 'bill', dataUrl: resized, date: date, meta: meta, clientId: 'ph-' + uuid() })
         .then(function (res) {
           var r = res.result || res;
-          if (r && r.url) { draft[slot] = Object.assign(draft[slot], { url: r.url, id: r.id, captureTime: r.captureTime, check: r.check, uploading: false }); }
+          if (r && r.url) {
+            draft[slot] = Object.assign(draft[slot], { url: r.url, id: r.id, captureTime: r.captureTime, check: r.check, uploading: false, photoSource: (meta && meta.photoSource) || 'live-camera', clarity: meta && meta.clarity });
+            maybeOcr(slot, kind);
+          }
           else if (res.queued) { draft[slot].queued = true; draft[slot].uploading = false; }
           else { draft[slot].uploading = false; toast('Photo upload failed'); }
           renderThumbs();
@@ -431,6 +617,19 @@
         (photo.check && photo.check !== 'OK' && !/UPLOAD TIME/.test(photo.check) ? '<span class="pill bad">' + esc(photo.check) + '</span>' : photo.check === 'OK' || (photo.check && /UPLOAD TIME/.test(photo.check)) ? '<span class="pill neutral">⏱ ' + esc(hhmm(photo.captureTime) || '') + '</span>' : '') : '';
     }
     one('thumbOpen', draft.openingPhoto); one('thumbClose', draft.closingPhoto); one('thumbBill', draft.billPhoto);
+  }
+
+  function maybeOcr(slot, kind) {
+    if (kind !== 'open' && kind !== 'close') return;
+    var typed = kind === 'open' ? (($('openingOdo') && $('openingOdo').value) || draft.openingOdo) : (($('closingOdo') && $('closingOdo').value) || draft.closingOdo);
+    var photo = draft[slot];
+    if (!photo || !photo.id || !typed) return;
+    VenusAPI.post({ action: 'ocrPhoto', fileId: photo.id, typed: typed }).then(function (r) {
+      if (!r || !r.compare) return;
+      photo.ocr = r.compare;
+      if (r.flag === 'OCR_MISMATCH') toast('OCR reading ' + r.compare.ocr + ' does not match the typed ' + r.compare.typed + ' — please check (OCR is not perfect).');
+      renderThumbs();
+    }).catch(function () {});
   }
 
   function getGps() {
@@ -458,9 +657,10 @@
     draft.openingOdo = ($('openingOdo') && $('openingOdo').value) || draft.openingOdo;
     draft.startPlace = ($('startPlace') && $('startPlace').value) || draft.startPlace;
     draft.endPlace = ($('endPlace') && $('endPlace').value) || draft.endPlace;
-    if (!draft.openingOdo) { toast('Opening odometer required'); return; }
-    if (!(draft.openingPhoto && (draft.openingPhoto.url || draft.openingPhoto.dataUrl))) { toast('Opening photo required'); return; }
-    if (!draft.endPlace) { toast('Destination required'); return; }
+    var needsOdo = !draft.skipOdo && (draft.vehicle === 'Bike' || draft.vehicle === 'Car' || draft.mode === 'Bike' || draft.mode === 'Car');
+    if (needsOdo && !draft.openingOdo) { toast('Opening odometer required'); return; }
+    if (needsOdo && !(draft.openingPhoto && (draft.openingPhoto.url || draft.openingPhoto.dataUrl))) { toast('Opening photo required'); return; }
+    if (needsOdo && !draft.endPlace) { toast('Destination / site required'); return; }
     var btn = $('saveStart'); btn.disabled = true; btn.textContent = '📍 Getting GPS…';
     getGps().then(function (g) {
       draft.startGps = g; btn.textContent = 'Saving…';

@@ -19,6 +19,7 @@
       if (!online) { el.className = 'sync off'; el.textContent = 'Offline' + (pending ? ' · ' + pending : ''); }
       else if (pending) { el.className = 'sync pend'; el.textContent = 'Syncing · ' + pending; }
       else { el.className = 'sync ok'; el.textContent = 'Online'; }
+      if (window.__v12Badge) window.__v12Badge(online, pending);
     }
   };
 
@@ -77,9 +78,11 @@
   function render() {
     if (!B && route !== 'login') { /* still booting */ return; }
     var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin,
-      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper };
+      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper, welcome: viewWelcome };
     app.onclick = null;
     var key = route.split('/')[0];
+    $('nav').hidden = key === 'welcome';
+    applyNavLabels();
     (map[key] || viewHome)();
     Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
       b.classList.toggle('on', b.getAttribute('data-go') === (key === 'start' || key === 'end' ? 'trip' : key));
@@ -89,24 +92,28 @@
   function viewHome() {
     var late = B.lateApproval, pend = B.pendingTrip, trips = B.todayTrips || [];
     app.innerHTML =
-      (B._offline ? '<div class="banner warn">You are offline. Trips will be saved on this phone and synced later. / இணையம் இல்லை — பயணங்கள் பின்னர் அனுப்பப்படும்.</div>' : '') +
+      (B._offline ? '<div class="banner warn">' + esc(L('offline_banner', 'You are offline. Trips will be saved on this phone and synced later. / இணையம் இல்லை — பயணங்கள் பின்னர் அனுப்பப்படும்.')) + '</div>' : '') +
+      statusCardHtml() +
       (late ? '<div class="banner info"><b>Late entry approved for ' + esc(late.date) + '</b> until ' + esc(hhmm(late.expiresAt) || late.expiresAt) + '. New trips can be attached to that date. / தாமத அனுமதி உண்டு.</div>' : '') +
-      (pend ? '<div class="banner trip"><b>🟢 Trip started at ' + esc(hhmm(pend.startedAt)) + ', add closing odometer</b><small style="color:#cbd5e1">' + esc(pend.vehicle) + ' · opening ' + esc(pend.openingOdo) + ' km' + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small><div style="margin-top:10px"><button class="btn lime" id="goEnd">End trip / பயணம் முடி</button></div></div>' : '') +
+      (pend ? '<div class="banner trip"><b>🟢 Trip started at ' + esc(hhmm(pend.startedAt)) + ', add closing odometer</b><small style="color:#cbd5e1">' + esc(pend.vehicle) + ' · opening ' + esc(pend.openingOdo) + ' km' + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small><div style="margin-top:10px"><button class="btn lime" id="goEnd">' + esc(L('end_trip', 'End trip / பயணம் முடி')) + '</button></div></div>' : '') +
       '<div class="card welcome-ish"><div style="display:flex;align-items:center;gap:12px">' +
-      '<div style="width:44px;height:44px;border-radius:50%;background:var(--navy);color:var(--lime);display:flex;align-items:center;justify-content:center;font-weight:800">' + esc((B.employee.name || 'V').charAt(0)) + '</div>' +
+      '<button class="av-btn" id="homeAv" title="Profile photo">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 44) + '</button>' +
       '<div><b>' + esc(B.employee.name) + '</b><div class="hint">' + esc(B.employee.designation || B.employee.role) + ' · ' + esc(B.employee.email) + '</div></div></div>' +
-      '<div class="kpi"><div><b>' + (B.todayTripCount || 0) + ' / ' + (B.settings.MAX_TRIPS || 10) + '</b><span class="hint">Trips today</span></div>' +
-      '<div><b>' + inr((trips || []).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0)) + '</b><span class="hint">Today claim</span></div>' +
+      '<div class="kpi"><div><b>' + (B.todayTripCount || 0) + ' / ' + (B.settings.MAX_TRIPS || 10) + '</b><span class="hint">' + esc(L('trips_today', 'Trips today')) + '</span></div>' +
+      '<div><b>' + inr((trips || []).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0)) + '</b><span class="hint">' + esc(L('today_claim', 'Today claim')) + '</span></div>' +
       '<div><b>₹' + B.rates.Bike + '/₹' + B.rates.Car + '</b><span class="hint">Bike / Car km</span></div></div>' +
       (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">Advance balance (advances − claims)</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">EV credit balance</span></div></div>' : '') +
       ((B.deviceBinding && B.deviceBinding.required && !B.deviceBinding.ok) ? '<div class="banner warn">' + esc((B.deviceBinding.errors && B.deviceBinding.errors[0]) || 'This device is waiting for super-admin approval. Binding is soft (stored on the phone).') + '</div>' : '') +
       '</div>' +
       v11HomeCards() +
-      '<div class="card"><h2>Today · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
-      (trips.length ? trips.map(tripRow).join('') : '<div class="hint">No trips yet. Tap + Trip after each visit. / இன்னும் பயணம் இல்லை.</div>') +
-      '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ New trip / புதிய பயணம்</button></div>';
+      '<div class="card"><h2>' + esc(L('today', 'Today')) + ' · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
+      (trips.length ? trips.map(tripRow).join('') : '<div class="hint">' + esc(L('no_trips', 'No trips yet. Tap + Trip after each visit. / இன்னும் பயணம் இல்லை.')) + '</div>') +
+      '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ ' + esc(L('new_trip', 'New trip / புதிய பயணம்')) + '</button></div>' +
+      '<div class="card"><label class="f" style="margin:0"><span>🌐 ' + esc(T('language')) + '</span>' + I.select('hLang') + '</label>' + langNote() + '</div>';
     var gt = $('goTrip'); if (gt) gt.onclick = function () { go(pend ? 'end' : 'trip'); };
     var ge = $('goEnd'); if (ge) ge.onclick = function () { go('end'); };
+    if ($('homeAv')) $('homeAv').onclick = profilePhotoSheet;
+    if ($('hLang')) $('hLang').onchange = function () { I.set(this.value); render(); };
     bindV11Home();
   }
   function tripRow(t) {
@@ -378,6 +385,8 @@
       '<button class="btn ghost" id="aPl" style="margin-top:8px">Frequent places (GST review)</button>' +
       '<button class="btn ghost" id="aFiles" style="margin-top:8px">Engineer Google Sheet files</button>' +
       (B.employee.superAdmin ? '<button class="btn ghost" id="aSup" style="margin-top:8px">Super admin: company-booked & flags</button>' : '') +
+      '<button class="btn ghost" id="aBak" style="margin-top:8px">Daily Drive backup (status / run now)</button>' +
+      (B.employee.superAdmin ? '<button class="btn ghost" id="aAud" style="margin-top:8px">Audit log (super admin)</button>' : '') +
       '<button class="btn ghost" id="aRep" style="margin-top:8px">Download Excel / month report</button></div>' +
       '<div id="adminBody"></div>';
     $('aEmp').onclick = adminEmployees;
@@ -393,6 +402,8 @@
     $('aPl').onclick = function () { go('places'); };
     $('aFiles').onclick = adminFiles;
     if ($('aSup')) $('aSup').onclick = function () { go('super'); };
+    $('aBak').onclick = adminBackup;
+    if ($('aAud')) $('aAud').onclick = adminAudit;
   }
 
   function adminEmployees() {
@@ -730,10 +741,10 @@
         '<div style="display:flex;gap:8px"><label class="f" style="flex:1"><span>From</span><input type="date" id="dF" value="' + esc(r.from) + '"></label><label class="f" style="flex:1"><span>To</span><input type="date" id="dT" value="' + esc(r.to) + '"></label></div>' +
         '<button ' + small('ghost') + ' id="dGo">Refresh</button></div>' +
         '<div class="card"><h2>Waiting for decision (' + r.approvals.length + ')</h2><div class="list" id="dAppr">' + (r.approvals.map(approvalItem).join('') || '<div class="hint">Nothing pending.</div>') + '</div></div>' +
-        '<div class="card"><h2>Engineers</h2><div class="chips">' + r.engineers.map(function (e) { return '<button class="chip" data-eng="' + esc(e.email) + '">' + esc(e.name) + '</button>'; }).join('') + '</div></div>' +
+        '<div class="card"><h2>Engineers</h2><div class="chips">' + r.engineers.map(function (e) { return '<button class="chip chip-av" data-eng="' + esc(e.email) + '">' + avatarHtml(e.name, e.email, (r.thumbs || {})[e.email], 26) + ' ' + esc(e.name) + '</button>'; }).join('') + '</div></div>' +
         '<div class="card"><h2>All uploads (' + r.uploads.length + (r.truncated ? '+' : '') + ')</h2><div class="list">' + r.uploads.map(function (u) {
-          return '<div class="item"><div><b>' + esc(u.name) + ' · ' + esc(u.type) + '</b><small>' + esc(u.date) + ' ' + esc(hhmm(u.at)) + ' · ' + esc([u.from, u.to].filter(Boolean).join(' → ')) +
-            (u.source && u.source !== 'NORMAL' ? ' · <b>' + esc(u.source) + '</b>' : '') + (u.flags ? ' · ⚠ ' + esc(u.flags) : '') + (u.bill ? ' · <a href="' + esc(u.bill) + '" target="_blank">bill</a>' : '') + '</small></div>' +
+          return '<div class="item"><div style="display:flex;gap:8px;align-items:flex-start">' + avatarHtml(u.name, u.email, (r.thumbs || {})[u.email], 30) + '<div><b>' + esc(u.name) + ' · ' + esc(u.type) + '</b><small>' + esc(u.date) + ' ' + esc(hhmm(u.at)) + ' · ' + esc([u.from, u.to].filter(Boolean).join(' → ')) +
+            (u.source && u.source !== 'NORMAL' ? ' · <b>' + esc(u.source) + '</b>' : '') + (u.flags ? ' · ⚠ ' + esc(u.flags) : '') + (u.bill ? ' · <a href="' + esc(u.bill) + '" target="_blank">bill</a>' : '') + '</small></div></div>' +
             '<div style="text-align:right"><b>' + inr(u.claim) + '</b><br><small>' + esc(u.payMode || '') + '</small><span class="pill">' + esc(u.status) + '</span></div></div>';
         }).join('') + '</div></div>';
       $('dGo').onclick = function () { B._dashFrom = $('dF').value; B._dashTo = $('dT').value; viewDash(); };
@@ -822,6 +833,7 @@
         '<div class="kpi"><div><b>' + inr(r.total) + '</b><span class="hint">Claims</span></div><div><b>' + inr(r.companyPaid) + '</b><span class="hint">Company-paid lines</span></div><div><b>' + inr(r.companyBooked) + '</b><span class="hint">Company-booked</span></div></div>' +
         (r.highest ? '<div class="banner info" style="margin-top:10px">🏆 Highest spender: <b>' + esc(r.highest.name) + '</b> — ' + inr(r.highest.claims) + '</div>' : '') + '</div>' +
         '<div class="card"><h2>Totals by mode</h2>' + barChart(r.byMode) + '</div>' +
+        '<div class="card"><h2>Engineers</h2><div class="list">' + r.byEmployee.map(function (e) { return '<div class="item"><div style="display:flex;gap:8px;align-items:center">' + avatarHtml(e.name, e.email, (r.thumbs || {})[e.email], 32) + '<b>' + esc(e.name) + '</b></div><b>' + inr(e.claims) + '</b></div>'; }).join('') + '</div></div>' +
         '<div class="card"><h2>Spend per engineer</h2>' + barChart(r.byEmployee.map(function (e) { return { key: e.name, value: e.claims }; }), { max: 25, highlight: true }) + '</div>' +
         '<div class="card"><h2>Daily trend (last 60 days in range)</h2>' + lineChart(r.daily) + '</div>' +
         '<div class="card"><h2>Monthly trend</h2>' + barChart(r.monthly, { max: 24 }) + '</div>';
@@ -919,10 +931,10 @@
     // resize
     var img = new Image();
     img.onload = function () {
-      var max = 1600, k = Math.min(1, max / Math.max(img.width, img.height));
+      var max = PHOTO_MAX_PX, k = Math.min(1, max / Math.max(img.width, img.height)); // v12: compress for Drive (~1280 px, JPEG 0.7)
       var c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
       var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
-      var resized = c.toDataURL('image/jpeg', 0.8);
+      var resized = c.toDataURL('image/jpeg', PHOTO_JPEG_Q);
       var t = document.createElement('canvas'); var tk = 120 / Math.max(c.width, c.height); t.width = Math.max(1, Math.round(c.width * tk)); t.height = Math.max(1, Math.round(c.height * tk));
       t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
       var thumb = t.toDataURL('image/jpeg', 0.7);
@@ -1056,6 +1068,211 @@
       });
   }
 
+  // ======================= v12: languages, splash/welcome, status, profile photo, forced update =======================
+  var I = window.VenusI18n || { t: function (k) { return k; }, nudge: function () { return ''; }, get: function () { return 'en'; }, set: function () {},
+    info: function () { return { dir: 'ltr', quality: 'reviewed' }; }, select: function () { return ''; } };
+  var PHOTO_MAX_PX = 1280, PHOTO_JPEG_Q = 0.7;
+  var QCOUNT = 0, QTODAY = 0, PROFILE = '', UPDATE = null;
+  var SHELL_FILES = ['./', './index.html', './styles.css', './config.js', './api.js', './db.js', './sync.js', './camera.js', './i18n.js', './app.js', './icons/logo.svg'];
+  function T(k) { return I.t(k); }
+  /** Engineer strings: English keeps the original bilingual text; other languages use the dictionary (English fallback). */
+  function L(k, original) { return I.get() === 'en' ? original : I.t(k); }
+  function langDir() { return (I.info() || {}).dir || 'ltr'; }
+  function langNote() {
+    var q = (I.info() || {}).quality;
+    if (!q || q === 'reviewed') return '';
+    return '<div class="hint">⚠ Machine-drafted translation' + (q === 'partial' ? ' (partial — some text stays in English)' : '') + '. Admin screens and reports stay in English. Please tell the office about mistakes.</div>';
+  }
+  function applyNavLabels() {
+    var map = { home: ['🏠', 'nav_today', 'Today'], trip: ['➕', 'nav_trip', 'Trip'], queue: ['📤', 'nav_queue', 'Queue'], day: ['📊', 'nav_summary', 'Summary'] };
+    Array.prototype.forEach.call(document.querySelectorAll('.nav button[data-go]'), function (b) {
+      var m = map[b.getAttribute('data-go')]; if (!m) return;
+      b.innerHTML = '<span>' + m[0] + '</span>' + esc(L(m[1], m[2]));
+    });
+  }
+  function prettyDate(iso) {
+    try {
+      var code = I.get(), loc = code === 'en' || code === 'tanglish' ? 'en-IN' : code + '-IN';
+      return new Date(String(iso).slice(0, 10) + 'T12:00:00').toLocaleDateString(loc, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    } catch (e) { return String(iso || ''); }
+  }
+  function initials(name) { var p = String(name || '?').trim().split(/\s+/); return ((p[0] || '?').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase(); }
+  function hueOf(s) { var h = 0; s = String(s || ''); for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
+  /** Photo when we have one, else coloured initials. Only JPEG data URLs are rendered. */
+  function avatarHtml(name, key, photo, size) {
+    size = size || 44;
+    var st = 'width:' + size + 'px;height:' + size + 'px;font-size:' + Math.round(size * 0.38) + 'px';
+    if (photo && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(photo)) return '<span class="avatar" style="' + st + ';background-image:url(' + photo + ')"></span>';
+    return '<span class="avatar ini" style="' + st + ';background:hsl(' + hueOf(key || name) + ',55%,38%)">' + esc(initials(name)) + '</span>';
+  }
+  function myPhoto() { return PROFILE || (B && B.profileThumb) || ''; }
+  function todayState() {
+    if (B && B.pendingTrip) return 'in-trip';
+    var s = (B && B.todayStatus && B.todayStatus.state) || ((B && B.todayTripCount) ? 'submitted' : 'pending');
+    if (s !== 'submitted' && QTODAY > 0) return 'queued';
+    return s;
+  }
+  function nudgeKey(st) { return st === 'submitted' ? 'nudge_submitted' : st === 'in-trip' ? 'nudge_trip' : st === 'queued' ? 'nudge_offline' : 'nudge_pending'; }
+  function statusCardHtml() {
+    var st = todayState(), ts = (B && B.todayStatus) || {};
+    var lab = { submitted: T('st_submitted'), pending: T('st_pending'), 'in-trip': T('st_trip'), queued: T('st_queued') }[st];
+    var cls = st === 'submitted' ? 'ok' : st === 'pending' ? 'bad' : 'warn';
+    return '<div class="card status-card ' + cls + '" id="statusCard"><div class="sc-row">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 48) +
+      '<div style="flex:1" dir="' + langDir() + '"><div class="hint">' + esc(T('status_title')) + ' · ' + esc(prettyDate(B.today)) + '</div><b class="sc-state">' + esc(lab) + '</b>' +
+      '<div class="hint">' + (ts.entries != null ? ts.entries : (B.todayTripCount || 0)) + ' ' + esc(T('entries')) + (ts.amount ? ' · ' + inr(ts.amount) : '') + (QCOUNT ? ' · 📤 ' + QCOUNT : '') + '</div></div></div>' +
+      '<div class="sc-nudge">' + esc(I.nudge(st)) + '</div></div>';
+  }
+  function viewWelcome() {
+    var st = todayState(), code = I.get();
+    app.innerHTML = '<div class="welcome">' +
+      '<button class="av-btn w-avatar" id="wAv" title="Profile photo">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 104) + '<span class="w-cam">📷</span></button>' +
+      '<div dir="' + langDir() + '"><div class="w-hello">' + esc(T('hello')) + ',</div><h2 class="w-name">' + esc(B.employee.name) + '</h2>' +
+      '<div class="w-date">' + esc(prettyDate(B.today)) + '</div></div>' +
+      '<div class="w-nudge ' + st + '">' + esc(I.nudge(st)) + '</div>' +
+      (code !== 'en' && code !== 'tanglish' && I.has && I.has(nudgeKey(st)) ? '<div class="hint" dir="' + langDir() + '" style="margin-top:6px">' + esc(T(nudgeKey(st))) + '</div>' : '') +
+      '<button class="btn lime" id="wStart" style="margin-top:22px">' + esc(T('start')) + ' →</button>' +
+      '<label class="f w-lang"><span>🌐 ' + esc(T('language')) + '</span>' + I.select('wLang') + '</label>' + langNote() + '</div>';
+    $('wStart').onclick = function () { go('home'); };
+    $('wLang').onchange = function () { I.set(this.value); render(); };
+    $('wAv').onclick = profilePhotoSheet;
+  }
+  function hideSplash() { var s = $('splash'); if (s && !s.classList.contains('gone')) { s.classList.add('gone'); setTimeout(function () { if (s.parentNode) s.parentNode.removeChild(s); }, 450); } }
+  function loadProfile() {
+    return VenusDB.get('profilePhoto').then(function (p) { PROFILE = (p && p.dataUrl) || ''; }).catch(function () {});
+  }
+  function refreshLocal() {
+    return VenusDB.allQueue().then(function (rows) {
+      QCOUNT = rows.length;
+      QTODAY = rows.filter(function (r) { return /^(submitTrip|submitExpense|startTrip)$/.test(r.action); }).length;
+      var sc = $('statusCard'); if (sc && B) sc.outerHTML = statusCardHtml();
+    }).catch(function () {});
+  }
+  function requestPersistentStorage() {
+    try {
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(function (on) { if (!on) return navigator.storage.persist(); }).catch(function () {});
+    } catch (e) {}
+  }
+  window.__v12Badge = function (online, pending) {
+    var before = QCOUNT; QCOUNT = pending || 0;
+    if (before !== QCOUNT) refreshLocal();
+    if (online && !pending && UPDATE && !UPDATE.block) checkUpdate(); // queue drained: the waiting update can install now
+  };
+
+  // ---------- profile photo: local (IndexedDB) + 128 px thumbnail synced in the background ----------
+  function profilePhotoSheet() {
+    var d = document.createElement('div'); d.className = 'sheet';
+    d.innerHTML = '<div class="sheet-card"><h2>' + esc(T('profile_photo')) + '</h2>' +
+      '<div class="hint">Saved on this phone. A small copy (128 px) is backed up to the company Drive in the background so the office can see it.</div>' +
+      '<div class="row" style="margin-top:12px"><label class="btn navy">📷 ' + esc(T('camera')) + '<input type="file" accept="image/*" capture="user" id="ppCam" hidden></label>' +
+      '<label class="btn ghost">🖼 ' + esc(T('gallery')) + '<input type="file" accept="image/*" id="ppGal" hidden></label></div>' +
+      '<button class="btn ghost" id="ppClose" style="margin-top:8px">Close</button></div>';
+    document.body.appendChild(d);
+    function done() { if (d.parentNode) d.parentNode.removeChild(d); }
+    d.querySelector('#ppClose').onclick = done;
+    d.onclick = function (e) { if (e.target === d) done(); };
+    ['ppCam', 'ppGal'].forEach(function (id) {
+      d.querySelector('#' + id).onchange = function () { var f = this.files && this.files[0]; if (f) setProfilePhoto(f).then(done); };
+    });
+  }
+  function loadImage(src) { return new Promise(function (ok, bad) { var i = new Image(); i.onload = function () { ok(i); }; i.onerror = bad; i.src = src; }); }
+  function squareJpeg(img, size, q) {
+    var c = document.createElement('canvas'); c.width = c.height = size;
+    var s = Math.min(img.width, img.height), x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, size, size);
+    x.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
+    return c.toDataURL('image/jpeg', q);
+  }
+  function setProfilePhoto(file) {
+    var url = URL.createObjectURL(file);
+    return loadImage(url).then(function (img) {
+      URL.revokeObjectURL(url);
+      var local = squareJpeg(img, 384, 0.8), thumb = squareJpeg(img, 128, 0.7);
+      PROFILE = local;
+      return VenusDB.set('profilePhoto', { dataUrl: local, at: istNow() }).then(function () {
+        render(); toast('✓ ' + T('profile_photo'));
+        VenusSync.enqueue('uploadProfileThumb', { dataUrl: thumb, clientId: 'pt-' + uuid() }).catch(function () {}); // background; never blocks
+      });
+    }).catch(function () { toast('Could not read that photo'); });
+  }
+
+  // ---------- forced update: never skippable, but never blocks offline / unsynced / mid-trip ----------
+  function updateDecision(current, latest, state) {
+    state = state || {};
+    if (!latest || latest === current) return { update: false, block: false, reason: 'up-to-date' };
+    if (!state.online) return { update: true, block: false, reason: 'offline' };
+    if ((Number(state.queued) || 0) > 0) return { update: true, block: false, reason: 'queue' };
+    if (state.tripInProgress) return { update: true, block: false, reason: 'trip' };
+    return { update: true, block: true, reason: 'ready' };
+  }
+  function checkUpdate() {
+    if (!window.fetch || !navigator.onLine) return Promise.resolve();
+    return fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (v) {
+      if (!v || !v.version) return;
+      return VenusDB.pendingCount().then(function (n) {
+        var midTrip = !!(B && B.pendingTrip) || /^(trip|start|end|backdate)/.test(route);
+        var d = updateDecision(window.VENUS_VERSION, v.version, { online: navigator.onLine, queued: n, tripInProgress: midTrip });
+        var tries = Number(sessionStorage.getItem('venusUpdTries') || 0);
+        if (d.block && tries >= 3) d = { update: true, block: false, reason: 'retry-later' }; // avoid a reload loop on a stale CDN copy
+        UPDATE = d.update ? { latest: v.version, block: d.block, reason: d.reason } : null;
+        showUpdate();
+      });
+    }).catch(function () {});
+  }
+  function showUpdate() {
+    var o = $('updOverlay'), b = $('updBanner');
+    if (o) o.parentNode.removeChild(o);
+    if (b) b.parentNode.removeChild(b);
+    if (!UPDATE) return;
+    if (UPDATE.block) {
+      o = document.createElement('div'); o.id = 'updOverlay'; o.className = 'upd-overlay';
+      o.innerHTML = '<div class="sheet-card" dir="' + langDir() + '" style="text-align:center"><img src="icons/logo.svg" alt="Venus" style="width:84px;border-radius:14px">' +
+        '<h2>' + esc(T('update_title')) + '</h2><p>' + esc(T('update_body')) + '</p><div class="hint">' + esc(window.VENUS_VERSION || '') + ' → ' + esc(UPDATE.latest) + '</div>' +
+        '<button class="btn lime" id="updGo" style="margin-top:12px">' + esc(T('update_btn')) + '</button></div>';
+      document.body.appendChild(o);
+      $('updGo').onclick = doUpdate;
+    } else {
+      b = document.createElement('div'); b.id = 'updBanner'; b.className = 'banner info upd-banner'; b.setAttribute('dir', langDir());
+      b.textContent = '⬆ ' + T('update_wait');
+      app.parentNode.insertBefore(b, app);
+    }
+  }
+  function doUpdate() {
+    var btn = $('updGo'); if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    sessionStorage.setItem('venusUpdTries', String(Number(sessionStorage.getItem('venusUpdTries') || 0) + 1));
+    var clear = window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : Promise.resolve();
+    clear.then(function () { // refresh the browser HTTP cache too, so the reload cannot pick up stale files
+      return Promise.all(SHELL_FILES.map(function (u) { return fetch(u, { cache: 'reload' }).catch(function () {}); }));
+    }).then(function () { return navigator.serviceWorker ? navigator.serviceWorker.getRegistration() : null; })
+      .then(function (reg) { if (reg) return reg.update().catch(function () {}).then(function () { if (reg.waiting) reg.waiting.postMessage({ type: 'skip-waiting' }); }); })
+      .catch(function () {}).then(function () { setTimeout(function () { location.reload(); }, 500); });
+  }
+
+  // ---------- admin: backup + audit log ----------
+  function adminBackup() {
+    $('adminBody').innerHTML = '<div class="card"><h2>Daily Drive backup</h2><div class="hint">Loading…</div></div>';
+    VenusAPI.post({ action: 'adminBackupStatus' }).then(function (r) {
+      $('adminBody').innerHTML = '<div class="card"><h2>Daily Drive backup</h2>' +
+        '<div class="hint">Every day at about 02:00 IST a dated copy of this Google Sheet and an Audit Log CSV are saved in your Drive folder “Venus Backups” (not shared). Copies older than 30 days go to the Drive trash.</div>' +
+        '<div class="banner info" style="margin-top:8px">Last backup: ' + esc(r.last || 'not yet') + '</div>' +
+        (r.folderUrl ? '<div class="hint"><a href="' + esc(r.folderUrl) + '" target="_blank">Open “Venus Backups” (owner sign-in)</a></div>' : '') +
+        '<button class="btn navy" id="bkNow" style="margin-top:8px">Back up now</button></div>';
+      $('bkNow').onclick = function () {
+        this.disabled = true; this.textContent = 'Backing up…';
+        VenusAPI.post({ action: 'adminBackupNow' }).then(function (x) { toast(x.ok ? 'Backup done ' + (x.sheetCopy || '') : (x.errors || []).join(' ')); adminBackup(); });
+      };
+    }).catch(function (e) { toast(e.message); });
+  }
+  function adminAudit() {
+    $('adminBody').innerHTML = '<div class="card"><h2>Audit log</h2><div class="hint">Loading…</div></div>';
+    VenusAPI.post({ action: 'auditLog' }).then(function (r) {
+      if (!r.ok) { $('adminBody').innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      $('adminBody').innerHTML = '<div class="card"><h2>Audit log (' + r.total + ')</h2><div class="hint">Append-only. Newest first (last 300). The sheet tab is protected; a CSV copy goes to Drive daily.</div>' +
+        '<button ' + small('ghost') + ' id="auCsv">Download CSV</button><div class="list">' +
+        (r.rows.map(function (x) { return '<div class="item" style="display:block"><b>' + esc(x[4]) + '</b> · ' + esc(x[1]) + ' <small>' + esc(x[0]) + '</small><small>' + esc(x[5] ? 'Target: ' + x[5] + ' · ' : '') + esc(x[7]) + '</small><small class="muted" style="word-break:break-all">' + esc(x[6]) + '</small></div>'; }).join('') || '<div class="hint">No entries yet.</div>') + '</div></div>';
+      $('auCsv').onclick = function () { downloadBlob('venus-audit-log.csv', 'text/csv', toCsv(r.headers, r.rows)); };
+    }).catch(function (e) { toast(e.message); });
+  }
+
   $('nav').addEventListener('click', function (e) {
     var b = e.target.closest('[data-go]'); if (!b) return;
     go(b.getAttribute('data-go'));
@@ -1065,6 +1282,16 @@
     navigator.serviceWorker.register('sw.js', { scope: './' }).catch(function () {});
   }
 
-  route = (location.hash || '#home').replace(/^#/, '') || 'home';
-  readLink().then(boot).then(function () { VenusSync.start(); });
+  route = 'welcome'; // v12: welcome screen after the splash on every open
+  try { history.replaceState(null, '', location.pathname + location.search + '#welcome'); } catch (e) {}
+  requestPersistentStorage();
+  var splashAt = Date.now();
+  readLink().then(loadProfile).then(boot).then(function () { VenusSync.start(); VenusSync.run(); refreshLocal(); checkUpdate(); })
+    .catch(function () {}).then(function () { setTimeout(hideSplash, Math.max(0, 900 - (Date.now() - splashAt))); });
+  setTimeout(hideSplash, 6000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') { VenusSync.run(); refreshLocal(); checkUpdate(); }
+  });
+  window.addEventListener('pageshow', function () { VenusSync.run(); });
+  setInterval(checkUpdate, 15 * 60000);
 })();

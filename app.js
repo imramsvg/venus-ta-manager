@@ -2,6 +2,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var app = $('app'), toastEl = $('toast');
   var B = null, AUTH = { e: '', k: '' }, route = 'home', draft = {};
+  var lastBadge = null;
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
   function toast(m) { toastEl.textContent = m; toastEl.classList.add('show'); clearTimeout(toastEl._h); toastEl._h = setTimeout(function () { toastEl.classList.remove('show'); }, 2800); }
@@ -15,6 +16,7 @@
 
   window.VenusApp = {
     setSyncBadge: function (online, pending) {
+      lastBadge = [online, pending]; // v15: re-drawn in the new language when the picker changes
       var el = $('syncBadge'); if (!el) return;
       if (!online) { el.className = 'sync off'; el.textContent = T('badge_offline') + (pending ? ' · ' + pending : ''); }
       else if (pending) { el.className = 'sync pend'; el.textContent = T('badge_syncing') + ' · ' + pending; }
@@ -1305,6 +1307,7 @@
       b.innerHTML = '<span>' + m[0] + '</span>' + TE(m[1]);
     });
     var tg = document.querySelector('header p, .top p'); if (tg) tg.textContent = T('app_tagline');
+    if (lastBadge) window.VenusApp.setSyncBadge(lastBadge[0], lastBadge[1]);
   }
   function prettyDate(iso) {
     try {

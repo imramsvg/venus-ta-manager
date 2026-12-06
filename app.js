@@ -64,7 +64,7 @@
         AUTH = { e: b.employee.email };
         VenusDB.set('boot', b);
         $('nav').hidden = false;
-        $('navAdmin').hidden = !b.employee.admin;
+        showAdminNav(b.employee);
         render();
       });
     }).catch(function (e) {
@@ -74,7 +74,7 @@
           return VenusDB.get('localTrip').then(function (lt) {
             B = cached; B._offline = true;
             if (lt && !B.pendingTrip) B.pendingTrip = lt;
-            $('nav').hidden = false; $('navAdmin').hidden = !cached.employee.admin; render(); toast(T('offline_cached'));
+            $('nav').hidden = false; showAdminNav(cached.employee); render(); toast(T('offline_cached'));
           });
         }
         renderLogin(e.message);
@@ -168,15 +168,17 @@
 
   function render() {
     if (!B && route !== 'login') { /* still booting */ return; }
-    var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin,
-      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper, welcome: viewWelcome };
+    var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin, sadmin: viewAdmin,
+      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper, welcome: viewWelcome, brk: viewBreakdown };
     app.onclick = null;
     var key = route.split('/')[0];
     $('nav').hidden = key === 'welcome';
     applyNavLabels();
+    if (SHELL_TITLES[key]) admShell(key); // v16: dashboard / places / company-booked open as a page with a back button
     (map[key] || viewHome)();
+    var navKey = key === 'start' || key === 'end' ? 'trip' : (SHELL_TITLES[key] && B && B._admBase) ? B._admBase : (key === 'brk' && !route.split('/')[2]) ? 'day' : key;
     Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-go') === (key === 'start' || key === 'end' ? 'trip' : key));
+      b.classList.toggle('on', b.getAttribute('data-go') === navKey);
     });
   }
 
@@ -468,45 +470,212 @@
       '<div class="hint">' + TE('day_closes') + '</div>' +
       '<div class="list">' + (rec.length ? rec.map(function (d) {
         return '<div class="item"><div><b>' + esc(d.date) + '</b><small>' + TE('trips_km', { n: d.trips, k: d.km }) + '</small></div>' +
-          '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(d.status)) + '</span></div></div>';
+          '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(d.status)) + '</span><br><button type="button" class="btn ghost brk-btn" data-brk="' + esc(d.date) + '">🧾 ' + TE('brk_open') + '</button></div></div>';
       }).join('') : '<div class="hint">' + TE('no_days') + '</div>') + '</div></div>' + decisionsHtml();
+    Array.prototype.forEach.call(app.querySelectorAll('[data-brk]'), function (b) { b.onclick = function () { pressed(b); go('brk/' + b.getAttribute('data-brk')); }; });
     bindDecisions();
   }
 
+  // ======================= v16: per-engineer DAILY BREAKDOWN =======================
+  // Engineer: own days, in their language. Admin: own team; Super Admin: everyone (English, owner rule).
+  function lab(prefix, v, code) { var k = prefix + String(v == null ? '' : v).trim().replace(/[^A-Za-z0-9]+/g, '_'); return I.D && I.D.en && I.D.en[k] != null ? I.t(k, code) : String(v == null ? '' : v); }
+  function payerLabel(py, code) {
+    py = py || { code: 'none' };
+    if (py.code === 'shared') return I.t('payer_shared', { n: py.name || '?' }, code);
+    return I.t({ own: 'payer_own', cash: 'payer_cash', card: 'payer_card', booked: 'payer_booked' }[py.code] || 'payer_none', code);
+  }
+  /** "Madurai → Dindigul (Bike)"; other types "Lodge · Madurai (Stay)". Mode/category always in brackets. */
+  function brkTitle(x, code) {
+    if (x.kind === 'travel') return (x.from || '—') + ' → ' + (x.to || '—') + ' (' + lab('mode_', x.mode, code) + ')';
+    var where = [x.from, x.to].filter(Boolean).join(' → ');
+    return lab('mode_', x.mode, code) + (where ? ' · ' + where : '') + ' (' + I.t(CAT_KEYS[x.category] || CAT_KEYS.extra, code) + ')';
+  }
+  var CAT_KEYS = { stay: 'cat_stay', food: 'cat_food', allowance: 'cat_allowance', ev: 'cat_ev', fuel: 'cat_fuel', extra: 'cat_extra' };
+  function breakdownHtml(r, code) {
+    var t = function (k, p) { return esc(I.t(k, p || null, code)); };
+    var lines = r.lines || [], tot = r.totals || {};
+    var pill = function (g) { return g === 'approved' ? 'ok' : g === 'rejected' ? 'bad' : 'warn'; };
+    var link = function (u, k) { return u ? '<a class="brk-ph" href="' + esc(u) + '" target="_blank" rel="noopener">📷 ' + t(k) + '</a>' : ''; };
+    return '<div class="card brk-card" id="brkCard"><h2>' + t('brk_title') + ' · ' + esc(r.date) + '</h2>' +
+      '<div class="hint">' + esc(r.engineer ? r.engineer.name + (r.engineer.employeeId ? ' · ' + r.engineer.employeeId : '') : '') + ' · ' + t('brk_lines', { n: lines.length }) + '</div>' +
+      '<div class="kpi brk-kpi"><div><b>' + inr(tot.spend) + '</b><span class="hint">' + t('brk_total_spend') + '</span></div><div><b>' + inr(tot.companyPaid) + '</b><span class="hint">' + t('brk_company_paid') + '</span></div><div><b>' + inr(tot.claimable) + '</b><span class="hint">' + t('brk_total_claim') + '</span></div></div>' +
+      (r.dayStatus ? '<div class="brk-day">' + t('brk_day_status') + ': <span class="pill ' + pill(r.dayStatusGroup) + '">' + esc(lab('stat_', r.dayStatus, code)) + '</span>' +
+        (r.approval && r.approval.approved !== '' && r.approval.approved != null && (r.approval.status === 'PARTIAL' || Number(r.approval.minus) > 0) ? ' · ' + t('brk_approved_amt', { a: r.approval.approved, m: r.approval.minus || 0 }) : '') + '</div>' : '') +
+      '</div>' +
+      (lines.length ? lines.map(function (x) {
+        var o = x.odo;
+        return '<div class="card brk-line' + (x.payer && x.payer.infoOnly ? ' info-only' : '') + '">' +
+          '<div class="brk-top"><b class="brk-route">' + esc(brkTitle(x, code)) + '</b><span class="hint">' + esc(x.time || '') + '</span></div>' +
+          (x.customer ? '<div class="hint">' + t('brk_customer') + ': ' + esc(x.customer) + '</div>' : '') +
+          (o ? '<div class="brk-odo"><span>' + t('brk_odo_start') + ': <b>' + esc(o.start || '—') + '</b></span><span>' + t('brk_odo_end') + ': <b>' + esc(o.end || '—') + '</b></span><span>' + t('brk_km') + ': <b>' + esc(o.km || 0) + '</b></span>' +
+            (o.gmapKm ? '<span>' + t('brk_gmap') + ': <b>' + esc(o.gmapKm) + '</b>' + (o.kmCheck ? ' · ' + esc(o.kmCheck) : '') + '</span>' : '') + '</div>' +
+            '<div class="brk-photos">' + link(o.openPhoto, 'brk_photo_open') + link(o.closePhoto, 'brk_photo_close') + '</div>' : '') +
+          ((x.bills || []).length ? '<div class="brk-photos">' + x.bills.map(function (u) { return '<a class="brk-ph" href="' + esc(u) + '" target="_blank" rel="noopener">🧾 ' + t('brk_bill') + '</a>'; }).join('') + '</div>' : '') +
+          '<div class="brk-grid"><span>' + t('brk_who_paid') + '</span><b class="brk-payer">' + esc(payerLabel(x.payer, code)) + '</b>' +
+          '<span>' + t('brk_amount') + '</span><b>' + inr(x.amount) + '</b><span>' + t('brk_claimable') + '</span><b>' + inr(x.claim) + '</b>' +
+          '<span>' + t('brk_status') + '</span><b><span class="pill ' + pill(x.statusGroup) + '">' + esc(lab('stat_', x.status, code)) + '</span></b></div>' +
+          ((o && o.flags) || x.flags ? '<div class="hint">⚠ ' + t('brk_flags') + ': ' + esc((o && o.flags) || x.flags) + '</div>' : '') +
+          (x.source && x.source !== 'NORMAL' ? '<div class="hint">🏢 ' + t('brk_admin_entry') + '</div>' : '') +
+          (x.payer && x.payer.infoOnly ? '<div class="hint">' + t('brk_info_only') + '</div>' : '') + '</div>';
+      }).join('') : '<div class="card hint">' + t('brk_none') + '</div>') +
+      '<button type="button" class="btn ghost no-print" id="brkPrint">🖨 ' + t('brk_print') + '</button>';
+  }
+  function loadBreakdown(box, email, date, code) {
+    box.innerHTML = '<div class="hint">' + esc(I.t('brk_loading', code)) + '</div>';
+    return VenusAPI.post({ action: 'dayBreakdown', targetEmail: email || '', date: date }).then(function (r) {
+      if (!r.ok) { box.innerHTML = '<div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div>'; return r; }
+      box.innerHTML = breakdownHtml(r, code);
+      var pb = $('brkPrint'); if (pb) pb.onclick = function () { pressed(pb); try { window.print(); } catch (e) {} };
+      reveal($('brkCard'));
+      return r;
+    }).catch(function (e) { box.innerHTML = '<div class="banner bad">' + esc(e.message) + '</div>'; });
+  }
+  /** Route brk/<date>[/<engineer email>] - own day (engineer language) or a team engineer's day (English). */
+  function viewBreakdown() {
+    var parts = route.split('/'), date = parts[1] || B.today, email = decodeURIComponent(parts[2] || '');
+    var self = !email || email === B.employee.email, code = self ? I.get() : 'en';
+    var back = self ? 'day' : (B._admBase ? B._admBase + '/brk' : 'dash');
+    app.innerHTML = '<div class="adm-head" id="admHead"><button class="adm-back" id="admBack" type="button" aria-label="' + esc(I.t('back', code)) + '">←</button><div><h2>' + esc(I.t('brk_title', code)) + '</h2></div></div>' +
+      '<div class="card no-print"><div class="hint">' + esc(I.t('brk_hint', code)) + '</div><label class="f"><span>' + esc(I.t('date', code)) + '</span><input type="date" id="brkD" value="' + esc(date) + '"></label></div><div id="brkOut"></div>';
+    $('admBack').onclick = function () { pressed(this); go(back); };
+    $('brkD').onchange = function () { go('brk/' + this.value + (self ? '' : '/' + encodeURIComponent(email))); };
+    loadBreakdown($('brkOut'), self ? '' : email, date, code);
+  }
+  /** Admin / Super Admin item: pick an engineer (own team; Super Admin: all) + date. English. */
+  function adminBreakdown() {
+    var body = host();
+    body.innerHTML = '<div class="card"><div class="hint">Every expense of the day in order: From → To (mode), odometer, who paid, amount, claimable, status. Admin: only your own engineers.</div>' +
+      '<label class="f"><span>Engineer</span><select id="bkE"><option value="">Loading…</option></select></label>' +
+      '<label class="f"><span>Date</span><input type="date" id="bkD" value="' + esc(B._bkDate || B.today) + '"></label>' +
+      '<button class="btn lime" id="bkGo" type="button" style="margin-top:8px">Show breakdown</button></div><div id="brkOut"></div>';
+    VenusAPI.post({ action: 'teamList' }).then(function (r) {
+      var list = (r && r.engineers) || [];
+      $('bkE').innerHTML = list.length ? list.map(function (e) { return '<option value="' + esc(e.email) + '"' + (e.email === B._bkEmail ? ' selected' : '') + '>' + esc(e.name) + (e.employeeId ? ' · ' + esc(e.employeeId) : '') + (e.status && e.status !== 'ACTIVE' ? ' (' + esc(e.status) + ')' : '') + '</option>'; }).join('') : '<option value="">No engineers assigned to you</option>';
+    });
+    $('bkGo').onclick = function () {
+      pressed(this);
+      B._bkEmail = $('bkE').value; B._bkDate = $('bkD').value;
+      if (!B._bkEmail || !B._bkDate) { toast('Choose an engineer and a date'); return; }
+      loadBreakdown($('brkOut'), B._bkEmail, B._bkDate, 'en');
+    };
+  }
+
+  // ======================= v16: two menus - 'Admin' (own team) and 'Super Admin' (Ramachandran) =======================
+  // Every item opens as its own page with a back button (one pattern for all admin items). Tap: pressed colour + short
+  // vibration where the phone supports it (Android Chrome; iOS Safari has no vibrate - it is skipped silently).
+  // The last opened item stays highlighted in the menu. Screens stay English (owner rule).
+  var ADMIN_ITEMS = [
+    { k: 'appr', t: 'Approvals', d: 'Approve / part-approve / reject days', fn: function () { adminApprovals(); }, lv: 'team', g: 'team' },
+    { k: 'dash', t: 'Team dashboard', d: 'All uploads and engineer pages', route: 'dash', lv: 'team', g: 'team' },
+    { k: 'brk', t: 'Daily breakdown', d: 'One engineer, one day: route, odometer, who paid', fn: function () { adminBreakdown(); }, lv: 'team', g: 'team' },
+    { k: 'late', t: 'Late-entry approvals', d: 'Allow a trip to go to yesterday', fn: function () { adminLate(); }, lv: 'team', g: 'team' },
+    { k: 'bd', t: 'Backdate / re-edit requests', d: 'Grant or deny a 1-60 minute window', fn: function () { adminBackdates(); }, lv: 'team', g: 'team' },
+    { k: 'ent', t: 'Admin entry / forgotten bill', d: 'Add an entry for an engineer', fn: function () { adminEntry(); }, lv: 'team', g: 'team' },
+    { k: 'emp', t: 'Employees', d: 'Add, Gmail, designation, manager, phones', fn: function () { adminEmployees(); }, lv: 'super', g: 'people' },
+    { k: 'more', t: 'Roles, blocks, devices, advances, EV, DA, lodge, company-booked', d: 'Money and access for every engineer', fn: function () { adminMore(); }, lv: 'super', g: 'people' },
+    { k: 'set', t: 'Rates & settings', d: 'Bike/car rate, limits, timings', fn: function () { adminSettings(); }, lv: 'super', g: 'company' },
+    { k: 'ov', t: 'All employees overview', d: 'Charts for everyone', fn: function () { adminOverview(); }, lv: 'super', g: 'company' },
+    { k: 'cb', t: 'Company-booked tickets & flags', d: 'Tickets, rejections and flags', route: 'super', lv: 'super', g: 'company' },
+    { k: 'pl', t: 'Frequent places (GST review)', d: 'Check GST numbers', route: 'places', lv: 'super', g: 'company' },
+    { k: 'files', t: 'Engineer Google Sheet files', d: 'One file per engineer', fn: function () { adminFiles(); }, lv: 'super', g: 'company' },
+    { k: 'rep', t: 'Download Excel / month report', d: 'Month report, full workbook', fn: function () { adminReports(); }, lv: 'super', g: 'company' },
+    { k: 'bak', t: 'Daily Drive backup', d: 'Status / run now', fn: function () { adminBackup(); }, lv: 'super', g: 'company' },
+    { k: 'aud', t: 'Audit log', d: 'Who did what', fn: function () { adminAudit(); }, lv: 'super', g: 'company' }
+  ];
+  var SHELL_TITLES = { dash: 'Team dashboard', places: 'Frequent places (GST review)', super: 'Company-booked tickets & flags' };
+  function showAdminNav(emp) {
+    emp = emp || {};
+    if ($('navAdmin')) $('navAdmin').hidden = !(emp.admin && !emp.superAdmin);
+    if ($('navSuper')) $('navSuper').hidden = !emp.superAdmin;
+  }
+  function adminItemsFor(base) { return ADMIN_ITEMS.filter(function (x) { return base === 'sadmin' ? true : x.lv === 'team'; }); }
+  function haptic(ms) {
+    try { if (navigator && typeof navigator.vibrate === 'function') { navigator.vibrate(ms || 12); return true; } } catch (e) {}
+    return false; // iOS Safari and desktops: no vibration API - silently skipped
+  }
+  function reducedMotion() { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; } }
+  /** Bring a newly opened section into view with a short slide/fade (none when the phone asks for reduced motion). */
+  function reveal(el) {
+    if (!el) return;
+    el.classList.remove('reveal'); void el.offsetWidth; el.classList.add('reveal');
+    try { el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
+  }
+  function pressed(el) {
+    if (!el || el.classList.contains('pressed')) return;
+    el.classList.add('pressed'); haptic(12);
+    setTimeout(function () { el.classList.remove('pressed'); }, 220);
+  }
+  function setActive(container, el) {
+    Array.prototype.forEach.call(container.querySelectorAll('.active'), function (x) { if (x !== el) { x.classList.remove('active'); x.removeAttribute('aria-current'); } });
+    if (el) { el.classList.add('active'); el.setAttribute('aria-current', 'true'); }
+  }
+  /** Page header (highlighted) + body for an admin page. */
+  function admShell(key, title, back) {
+    var base = B && B._admBase;
+    title = title || SHELL_TITLES[key] || '';
+    back = back || (base ? base : 'home');
+    if (key === 'dash' && route.split('/')[1] === 'eng') { title = 'Engineer report'; back = 'dash'; }
+    app.innerHTML = '<div class="adm-head" id="admHead"><button class="adm-back" id="admBack" type="button" aria-label="Back">←</button><div><small>' +
+      esc(base === 'sadmin' ? 'Super Admin' : base === 'admin' ? 'Admin' : '') + '</small><h2>' + esc(title) + '</h2></div></div><div id="adminBody" class="adm-body"></div>';
+    $('admBack').onclick = function () { pressed(this); go(back); };
+    reveal($('admHead'));
+  }
+  function host() { return $('adminBody') || app; }
+  // Sections that open BELOW a button inside a page (phones list, invite link, report links, files, my phones):
+  // when they get content they slide in and scroll into view, so the change is noticed.
+  var REVEAL_IDS = { devBox: 1, devOut: 1, rlink: 1, fOut: 1, secOut: 1, llist: 0 };
+  function watchReveals(root) {
+    if (!root || typeof MutationObserver === 'undefined') return null;
+    var mo = new MutationObserver(function (muts) {
+      var seen = [];
+      muts.forEach(function (m) {
+        var el = m.target && m.target.nodeType === 1 ? m.target : null;
+        if (el && REVEAL_IDS[el.id] && el.childNodes.length && seen.indexOf(el) < 0) { seen.push(el); reveal(el); }
+      });
+    });
+    mo.observe(root, { childList: true, subtree: true });
+    return mo;
+  }
+  // Pressed colour + short vibration on every admin page button (menu items handle their own).
+  function bindPressFeedback(root) {
+    if (!root) return;
+    root.addEventListener('click', function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest('.adm-body .btn, .adm-body .chip, .adm-body [data-act]') : null;
+      if (b && !b.classList.contains('pressed')) pressed(b);
+    }, true);
+  }
+
   function viewAdmin() {
-    if (!B.employee.admin) { app.innerHTML = '<div class="card">Admin only.</div>'; return; }
-    app.innerHTML = '<div class="card"><h2>Admin</h2>' +
-      '<button class="btn navy" id="aEmp">Employees / ஊழியர்கள்</button>' +
-      '<button class="btn ghost" id="aSet" style="margin-top:8px">Rates & settings / கட்டணம்</button>' +
-      '<button class="btn ghost" id="aLate" style="margin-top:8px">Late-entry approvals / தாமத அனுமதி</button>' +
-      '<button class="btn ghost" id="aAppr" style="margin-top:8px">Approvals / ஒப்புதல்</button>' +
-      '<button class="btn ghost" id="aMore" style="margin-top:8px">Advances, EV, DA, lodge, company tickets, devices</button>' +
-      '<button class="btn navy" id="aDash" style="margin-top:8px">Manager dashboard (all uploads, engineer pages)</button>' +
-      '<button class="btn ghost" id="aOv" style="margin-top:8px">All employees overview (charts)</button>' +
-      '<button class="btn ghost" id="aBd" style="margin-top:8px">Backdate / re-edit requests</button>' +
-      '<button class="btn ghost" id="aEnt" style="margin-top:8px">Admin entry / forgotten bill</button>' +
-      '<button class="btn ghost" id="aPl" style="margin-top:8px">Frequent places (GST review)</button>' +
-      '<button class="btn ghost" id="aFiles" style="margin-top:8px">Engineer Google Sheet files</button>' +
-      (B.employee.superAdmin ? '<button class="btn ghost" id="aSup" style="margin-top:8px">Super admin: company-booked & flags</button>' : '') +
-      '<button class="btn ghost" id="aBak" style="margin-top:8px">Daily Drive backup (status / run now)</button>' +
-      (B.employee.superAdmin ? '<button class="btn ghost" id="aAud" style="margin-top:8px">Audit log (super admin)</button>' : '') +
-      '<button class="btn ghost" id="aRep" style="margin-top:8px">Download Excel / month report</button></div>' +
-      '<div id="adminBody"></div>';
-    $('aEmp').onclick = adminEmployees;
-    $('aSet').onclick = adminSettings;
-    $('aLate').onclick = adminLate;
-    $('aAppr').onclick = adminApprovals;
-    $('aRep').onclick = adminReports;
-    $('aMore').onclick = adminMore;
-    $('aDash').onclick = function () { go('dash'); };
-    $('aOv').onclick = adminOverview;
-    $('aBd').onclick = adminBackdates;
-    $('aEnt').onclick = adminEntry;
-    $('aPl').onclick = function () { go('places'); };
-    $('aFiles').onclick = adminFiles;
-    if ($('aSup')) $('aSup').onclick = function () { go('super'); };
-    $('aBak').onclick = adminBackup;
-    if ($('aAud')) $('aAud').onclick = adminAudit;
+    var parts = route.split('/'), base = parts[0] === 'sadmin' ? 'sadmin' : 'admin', sub = parts[1];
+    var e = B.employee || {};
+    if (base === 'sadmin' ? !e.superAdmin : !(e.admin || e.superAdmin)) { app.innerHTML = '<div class="card">' + (base === 'sadmin' ? 'Super Admin only.' : 'Admin only.') + '</div>'; return; }
+    B._admBase = base;
+    if (sub) {
+      var item = adminItemsFor(base).filter(function (x) { return x.k === sub; })[0];
+      if (!item) { go(base); return; }
+      B._admLast = B._admLast || {}; B._admLast[base] = sub;
+      admShell(base, item.t, base);
+      item.fn();
+      return;
+    }
+    var items = adminItemsFor(base), last = (B._admLast || {})[base];
+    var groups = base === 'sadmin' ? [['team', 'Approvals & reports (all engineers)'], ['people', 'People & access'], ['company', 'Company']] : [['team', 'My team (' + (e.teamSize || 0) + ' engineer' + (e.teamSize === 1 ? '' : 's') + ')']];
+    app.innerHTML = '<div class="card adm-menu" id="admMenu"><h2>' + (base === 'sadmin' ? '👑 Super Admin' : '⚙️ Admin') + '</h2><div class="hint">' +
+      (base === 'sadmin' ? 'Everything, for every engineer. Only you (Ramachandran) see this menu.' : 'Only the engineers assigned to you (manager = you). Adding people, Gmail, manager assignment, roles and blocks: Super Admin (Ramachandran).') + '</div>' +
+      groups.map(function (g) {
+        var list = items.filter(function (x) { return x.g === g[0]; });
+        return list.length ? '<h3>' + esc(g[1]) + '</h3><div class="adm-list">' + list.map(function (x) {
+          return '<button type="button" class="adm-item' + (x.k === last ? ' active' : '') + '" data-adm="' + x.k + '"' + (x.k === last ? ' aria-current="true"' : '') + '><span><b>' + esc(x.t) + '</b><small>' + esc(x.d) + '</small></span><span class="chev">›</span></button>';
+        }).join('') + '</div>' : '';
+      }).join('') + '</div>';
+    var menu = $('admMenu');
+    menu.onclick = function (ev) {
+      var b = ev.target.closest('[data-adm]'); if (!b) return;
+      var k = b.getAttribute('data-adm'), item = items.filter(function (x) { return x.k === k; })[0];
+      pressed(b); setActive(menu, b);
+      B._admLast = B._admLast || {}; B._admLast[base] = k;
+      setTimeout(function () { go(item.route ? item.route : base + '/' + k); }, 120);
+    };
   }
 
   function adminEmployees() {
@@ -538,7 +707,7 @@
           });
       };
       Array.prototype.forEach.call(document.querySelectorAll('[data-act=empdev]'), function (b) {
-        b.onclick = function () { adminDevicesFor(b.getAttribute('data-e'), b.getAttribute('data-n')); };
+        b.onclick = function () { pressed(b); setActive($('adminBody'), b); adminDevicesFor(b.getAttribute('data-e'), b.getAttribute('data-n')); };
       });
     }).catch(function (e) { toast(e.message); });
   }
@@ -808,7 +977,7 @@
   }
   function bindV11Home() {
     var m = { goNotes: 'notes', goBackdate: 'backdate', goBdReq: 'backdate', goJustify: 'day', goDash: 'dash', goPlaces: 'places', goSuper: 'super' };
-    Object.keys(m).forEach(function (id) { var el = $(id); if (el) el.onclick = function () { go(m[id]); }; });
+    Object.keys(m).forEach(function (id) { var el = $(id); if (el) el.onclick = function () { B._admBase = null; go(m[id]); }; });
   }
 
   function viewNotes() {
@@ -917,10 +1086,10 @@
   function viewDash() {
     var parts = route.split('/'), sub = parts[1], email = decodeURIComponent(parts[2] || '');
     if (sub === 'eng' && email) return viewEngineer(email);
-    app.innerHTML = '<div class="card"><h2>Manager dashboard</h2><div class="hint">Loading uploads…</div></div>';
+    host().innerHTML = '<div class="card"><h2>Manager dashboard</h2><div class="hint">Loading uploads…</div></div>';
     VenusAPI.post({ action: 'managerDashboard', from: B._dashFrom || '', to: B._dashTo || '' }).then(function (r) {
-      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
-      app.innerHTML = '<div class="card"><h2>Manager dashboard</h2>' +
+      if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      host().innerHTML = '<div class="card"><h2>Manager dashboard</h2>' +
         '<div style="display:flex;gap:8px"><label class="f" style="flex:1"><span>From</span><input type="date" id="dF" value="' + esc(r.from) + '"></label><label class="f" style="flex:1"><span>To</span><input type="date" id="dT" value="' + esc(r.to) + '"></label></div>' +
         '<button ' + small('ghost') + ' id="dGo">Refresh</button></div>' +
         '<div class="card"><h2>Waiting for decision (' + r.approvals.length + ')</h2><div class="list" id="dAppr">' + (r.approvals.map(approvalItem).join('') || '<div class="hint">Nothing pending.</div>') + '</div></div>' +
@@ -938,19 +1107,20 @@
 
   function viewEngineer(email) {
     var month = B._engMonth || (B.today || '').slice(0, 7);
-    app.innerHTML = '<div class="card"><h2>Engineer report</h2><div class="hint">Loading…</div></div>';
+    host().innerHTML = '<div class="card"><h2>Engineer report</h2><div class="hint">Loading…</div></div>';
     VenusAPI.post({ action: 'engineerReport', targetEmail: email, month: month }).then(function (r) {
-      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
       var total = r.breakdown.reduce(function (s, x) { return s + (Number(x[6]) || 0); }, 0);
-      app.innerHTML = '<div class="card"><button ' + small('ghost') + ' id="eBack">← Dashboard</button><h2 style="margin-top:10px">' + esc(r.engineer.name) + ' · ' + esc(r.engineer.employeeId) + '</h2>' +
+      host().innerHTML = '<div class="card"><button ' + small('ghost') + ' id="eBack">← Dashboard</button><h2 style="margin-top:10px">' + esc(r.engineer.name) + ' · ' + esc(r.engineer.employeeId) + '</h2>' +
         '<label class="f"><span>Month (yyyy-MM or yyyy)</span><input id="eM" value="' + esc(r.month) + '"></label>' +
         '<div class="kpi"><div><b>' + inr(total) + '</b><span class="hint">Claims</span></div><div><b>' + r.days.length + '</b><span class="hint">Days</span></div><div><b>' + inr((r.money && r.money.advances && r.money.advances.balance) || 0) + '</b><span class="hint">Advance bal.</span></div></div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button ' + small('lime') + ' id="eCsv">Excel (CSV)</button><button ' + small('navy') + ' id="ePdf">PDF</button>' +
         (r.fileUrl ? '<a ' + small('ghost') + ' href="' + esc(r.fileUrl) + '" target="_blank">Engineer Google Sheet (owner sign-in)</a>' : '') + '</div></div>' +
         '<div class="card"><h2>Per-date breakdown</h2><div class="list">' + (r.breakdown.map(function (x) {
-          return '<div class="item"><div><b>' + esc(x[0]) + ' · ' + esc(x[1]) + '</b><small>' + esc([x[2], x[3]].filter(Boolean).join(' → ')) + (x[4] ? ' · ' + esc(x[4]) + ' km' : '') + (x[9] ? ' · ' + esc(x[9]) : '') + '</small></div><div style="text-align:right"><b>' + inr(x[6]) + '</b><br><small>' + esc(x[7]) + ' · ' + esc(x[8]) + '</small></div></div>';
+          return '<div class="item"><div><b>' + esc(x[0]) + ' · ' + esc(x[1]) + '</b><small>' + esc([x[2], x[3]].filter(Boolean).join(' → ')) + (x[4] ? ' · ' + esc(x[4]) + ' km' : '') + (x[9] ? ' · ' + esc(x[9]) : '') + '</small></div><div style="text-align:right"><b>' + inr(x[6]) + '</b><br><small>' + esc(x[7]) + ' · ' + esc(x[8]) + '</small><br><button type="button" class="btn ghost brk-btn" data-brkd="' + esc(x[0]) + '">🧾 Day breakdown</button></div></div>';
         }).join('') || '<div class="hint">No entries.</div>') + '</div></div>';
       $('eBack').onclick = function () { go('dash'); };
+      Array.prototype.forEach.call(host().querySelectorAll('[data-brkd]'), function (b) { b.onclick = function () { pressed(b); go('brk/' + b.getAttribute('data-brkd') + '/' + encodeURIComponent(email)); }; });
       $('eM').onchange = function () { B._engMonth = this.value; viewEngineer(email); };
       $('eCsv').onclick = function () { downloadBlob('Venus-' + r.engineer.name.replace(/\W+/g, '_') + '-' + r.month + '.csv', 'text/csv;charset=utf-8', toCsv(r.headers, r.breakdown)); };
       $('ePdf').onclick = function () {
@@ -963,8 +1133,8 @@
   // ---------- frequent places (manager GST review) ----------
   function viewPlaces() {
     VenusAPI.post({ action: 'listPlaces' }).then(function (r) {
-      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
-      app.innerHTML = '<div class="card"><h2>Frequent places</h2><div class="hint">Saved automatically from engineer entries. Check the GST number/details and approve. No super-admin step.</div></div>' +
+      if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      host().innerHTML = '<div class="card"><h2>Frequent places</h2><div class="hint">Saved automatically from engineer entries. Check the GST number/details and approve. No super-admin step.</div></div>' +
         r.places.map(function (p) {
           return '<div class="card"><div style="display:flex;justify-content:space-between"><b>' + esc(p.name) + '</b><span class="pill ' + (p.status === 'APPROVED' ? 'ok' : p.status === 'REJECTED' ? 'bad' : 'warn') + '">' + esc(p.status) + ' · ' + p.count + '×</span></div>' +
             '<small class="hint">Last: ' + esc(p.lastEngineer || '') + ' ' + esc(p.lastSeen || '') + '</small>' +
@@ -985,10 +1155,10 @@
   // ---------- super admin: company-booked tickets + reject/flag alerts ----------
   function viewSuper() {
     VenusAPI.post({ action: 'superCompanyBooked' }).then(function (r) {
-      if (!r.ok) { app.innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
+      if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
       var months = Object.keys(r.byMonth).sort().map(function (k) { return { key: k, value: r.byMonth[k] }; });
       var types = Object.keys(r.byType).map(function (k) { return { key: k, value: r.byType[k] }; }).sort(function (a, b) { return b.value - a.value; });
-      app.innerHTML = '<div class="card"><h2>Super admin · company-booked tickets</h2><div class="hint">Counted in totals, blocked from engineer claims. Add new tickets in Admin → Advances, EV, …, company tickets.</div>' +
+      host().innerHTML = '<div class="card"><h2>Super admin · company-booked tickets</h2><div class="hint">Counted in totals, blocked from engineer claims. Add new tickets in Admin → Advances, EV, …, company tickets.</div>' +
         '<h3>By month</h3>' + barChart(months) + '<h3>By type</h3>' + barChart(types) +
         '<button ' + small('lime') + ' id="cbCsv" style="margin-top:8px">Excel (CSV)</button></div>' +
         '<div class="card"><h2>Tickets</h2><div class="list">' + (r.rows.map(function (x) {
@@ -1506,6 +1676,7 @@
   try {
     document.documentElement.lang = I.get();
     var stt = document.querySelector('.splash-title'); if (stt) stt.textContent = T('travelling_report');
+    watchReveals(app); bindPressFeedback(app); // v16
     var tg0 = document.querySelector('header p'); if (tg0) tg0.textContent = T('app_tagline');
     if (!app.firstElementChild || /muted/.test(app.firstElementChild.className)) app.innerHTML = '<div class="card muted">' + TE('loading') + '</div>';
   } catch (e) {}

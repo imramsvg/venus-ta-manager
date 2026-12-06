@@ -23,7 +23,7 @@
             if (item.action === 'startTrip') startFailed = true;
             // v13: a login / PIN problem is not the item's fault — keep it pending until the user logs in again.
             if (res && (res.auth || res.needPin)) return VenusDB.updateQueue(item.clientId, { status: 'pending', lastError: (res.errors || []).join('; ') });
-            var errs = (res && res.errors) || ['Sync failed'];
+            var errs = (res && res.errors) || [window.VenusI18n ? window.VenusI18n.t('sync_failed') : 'Sync failed'];
             return VenusDB.updateQueue(item.clientId, { status: 'error', tries: (item.tries || 0) + 1, lastError: errs.join('; ') });
           }).catch(function (e) {
             if (item.action === 'startTrip') startFailed = true;

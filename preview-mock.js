@@ -1,6 +1,7 @@
 /* Loaded only by preview.html for screenshots. Not used in production. */
 (function () {
   var q = new URLSearchParams(location.search), preview = q.get('preview') || 'home';
+  if (q.get('lang')) try { localStorage.setItem('venusLang', q.get('lang')); } catch (e) {} // v15 screenshots per language
   var BOOT = window.__BOOT;
   if (preview === 'end' || preview === 'home-pending') BOOT.pendingTrip = window.__PENDING;
   var LOGGED_IN = preview !== 'login';
@@ -23,6 +24,9 @@
     session: function () { return LOGGED_IN ? { dt: 'preview' } : null; },
     email: function () { return LOGGED_IN ? 'preview@example.com' : ''; },
     pinFlow: function () { return Promise.resolve(true); },
+    syncLanguage: function () { return Promise.resolve(true); },
+    ensureSession: function () { return Promise.resolve(LOGGED_IN ? { ok: true } : { ok: false, auth: 'NONE' }); },
+    setAtt: function () {}, hasAtt: function () { return false; }, googleUrl: function (u) { return u; },
     forget: function () {},
     get: function () { return Promise.resolve(JSON.parse(JSON.stringify(BOOT))); },
     post: function (b) {

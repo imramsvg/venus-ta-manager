@@ -1,1 +1,1 @@
-{"version":"pwa-v14","released":"2026-12-06","notes":"v14: phone numbers removed; login only with the assigned Gmail (Google account check on every new phone); Ramachandran is the sole super admin"}
+{"version":"pwa-v15","released":"2026-12-06","notes":"v15: four languages (Tamil default, Telugu, English, Hindi) across the engineer app, saved per phone and per account; daily reminder in the engineer's language"}

@@ -1,5 +1,5 @@
 /* Venus PWA service worker — cache the app shell, never cache the Apps Script API. */
-var CACHE = 'venus-pwa-v14';
+var CACHE = 'venus-pwa-v15';
 var SHELL = ['./', './index.html', './styles.css', './config.js', './api.js', './db.js', './sync.js', './camera.js', './i18n.js', './app.js',
   './manifest.webmanifest', './icons/icon-192.svg', './icons/icon-512.svg', './icons/apple-touch-icon.svg', './icons/logo.svg'];
 self.addEventListener('install', function (e) {

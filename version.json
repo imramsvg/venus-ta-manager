@@ -1,1 +1,1 @@
-{"version":"pwa-v15","released":"2026-12-06","notes":"v15: four languages (Tamil default, Telugu, English, Hindi) across the engineer app, saved per phone and per account; daily reminder in the engineer's language"}
+{"version":"pwa-v16","released":"2026-12-06","notes":"v16: separate Admin (own team only, enforced on the server) and Super Admin menus; per-engineer daily breakdown (route with mode, odometer, who paid, totals, print); clear tap feedback on admin items"}

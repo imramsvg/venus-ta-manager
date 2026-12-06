@@ -3,6 +3,10 @@
  * v13 device login: the personal link (?e=&k=) is only an INVITE. On first open it is exchanged for a random
  * per-device token (the server stores only its SHA-256). The token goes in the POST body, never in a URL.
  * Phones that still hold a v12 link (localStorage venusAuth) are exchanged silently on the first v13 open.
+ * v14: a NEW device login also needs a Google account check. The app sends the person to the "Venus Google check"
+ * page (Apps Script, runs as the signed-in Google user); it returns here with #att=<signed attestation>, which is sent
+ * with the invite exchange. The server refuses it unless the Google account equals the employee email on the link.
+ * The pending invite + one-time nonce survive that round trip in localStorage for at most 30 minutes.
  */
 (function (w) {
   var LS_SESSION = 'venusSession', LS_LEGACY = 'venusAuth';
@@ -11,6 +15,8 @@
   var INVITE = null;   // { e, k } from the URL of THIS page load (kept in memory only)
   var exchanging = null;
   var AUTH_LOST = { INVALID: 1, REVOKED: 1, EXPIRED: 1, BLOCKED: 1, NONE: 1, DEVICE_REQUIRED: 1 };
+  var LS_PENDING = 'venusPendingInvite', LS_NONCE = 'venusAttNonce', PENDING_MS = 30 * 60 * 1000;
+  var ATT = '';        // attestation from the Google check page (this page load only)
 
   function lsGet(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -44,6 +50,7 @@
   function init() {
     S = lsGet(LS_SESSION);
     LEGACY = lsGet(LS_LEGACY);
+    restorePending();
     if (LEGACY && !(LEGACY.e && LEGACY.k)) LEGACY = null;
     if (S && S.dt) return Promise.resolve(S);
     return idb('session').then(function (s) {
@@ -52,7 +59,36 @@
       return idb('auth').then(function (a) { if (a && a.e && a.k) LEGACY = a; return null; });
     });
   }
-  function setInvite(e, k) { if (e && k) INVITE = { e: String(e).trim().toLowerCase(), k: String(k).trim() }; }
+  function setInvite(e, k) {
+    if (!(e && k)) return;
+    INVITE = { e: String(e).trim().toLowerCase(), k: String(k).trim() };
+    lsSet(LS_PENDING, { e: INVITE.e, k: INVITE.k, at: Date.now() });
+  }
+  function clearPending() { lsSet(LS_PENDING, null); lsSet(LS_NONCE, null); ATT = ''; }
+  /** v14: restore an invite that is waiting for the Google check (same browser, within 30 minutes). */
+  function restorePending() {
+    var p = lsGet(LS_PENDING);
+    if (!p || !p.e || !p.k || !(Date.now() - (p.at || 0) < PENDING_MS)) { if (p) lsSet(LS_PENDING, null); return; }
+    if (!INVITE) INVITE = { e: p.e, k: p.k };
+  }
+  function setAtt(a) { ATT = String(a || '').trim(); }
+  function hasAtt() { return !!ATT; }
+  function nonce() {
+    var n = lsGet(LS_NONCE);
+    if (n && n.v && Date.now() - (n.at || 0) < PENDING_MS) return n.v;
+    var b = new Uint8Array(24); (w.crypto || w.msCrypto).getRandomValues(b);
+    var v = btoa(String.fromCharCode.apply(null, b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    lsSet(LS_NONCE, { v: v, at: Date.now() });
+    return v;
+  }
+  /** URL of the Google check page for the current invite/session (fresh one-time nonce). */
+  function googleUrl(attestUrl) {
+    lsSet(LS_NONCE, null);
+    var inv = INVITE || LEGACY;
+    if (inv) lsSet(LS_PENDING, { e: inv.e, k: inv.k, at: Date.now() });
+    return attestUrl + (attestUrl.indexOf('?') >= 0 ? '&' : '?') + 'n=' + encodeURIComponent(nonce()) + '&e=' + encodeURIComponent(email());
+  }
+  function attFields() { var n = lsGet(LS_NONCE); return ATT ? { att: ATT, nonce: (n && n.v) || '' } : {}; }
   function hasLogin() { return !!((S && S.dt) || INVITE || LEGACY); }
   function session() { return S; }
   function email() { return (S && S.e) || (INVITE && INVITE.e) || (LEGACY && LEGACY.e) || ''; }
@@ -60,13 +96,19 @@
   /** Exchange an invite (URL link or old v12 link) for a device token. Network errors keep the invite for later. */
   function exchange(inv) {
     if (exchanging) return exchanging;
-    exchanging = raw({ action: 'exchangeInvite', e: inv.e, k: inv.k, legacyDeviceId: legacyDeviceId(), deviceName: deviceName(), userAgent: (navigator.userAgent || '').slice(0, 180) })
+    var body = Object.assign({ action: 'exchangeInvite', e: inv.e, k: inv.k, legacyDeviceId: legacyDeviceId(), deviceName: deviceName(), userAgent: (navigator.userAgent || '').slice(0, 180) }, attFields());
+    ATT = ''; // an attestation is single-use
+    exchanging = raw(body)
       .then(function (res) {
         if (res && res.ok && res.token) {
           saveSession({ dt: res.token, e: (res.employee && res.employee.email) || inv.e, deviceId: res.deviceId, expiresAt: res.expiresAt, at: Date.now() });
           if (inv === INVITE) INVITE = null;
+          clearPending();
           return { ok: true, session: S, pinGate: res.pinGate, carriedOver: res.carriedOver };
         }
+        // v14: Google check needed / wrong Google account: keep the invite so the person can (re)do the check.
+        if (res && res.needGoogle) return res;
+        clearPending();
         if (inv === LEGACY) { LEGACY = null; lsSet(LS_LEGACY, null); idb('auth', null); }
         if (inv === INVITE) INVITE = null;
         return res || { ok: false, errors: ['Login failed'] };
@@ -77,9 +119,21 @@
   /** Make sure we have a device token: a fresh URL invite wins (switch person), then the v12 link (migration). */
   function ensureSession() {
     if (INVITE && (!S || !S.dt || S.e !== INVITE.e)) return exchange(INVITE);
+    if (INVITE && S && S.dt && S.e === INVITE.e) { INVITE = null; lsSet(LS_PENDING, null); }
+    if (S && S.dt && ATT) return reverify();
     if (S && S.dt) return Promise.resolve({ ok: true, session: S });
     if (LEGACY) return exchange(LEGACY);
     return Promise.resolve({ ok: false, auth: 'NONE' });
+  }
+  /** v14: the super admin forced a re-check: send this device's fresh attestation. */
+  function reverify() {
+    var b = Object.assign({ action: 'reverifyDevice', dt: S.dt, userAgent: (navigator.userAgent || '').slice(0, 180) }, attFields());
+    ATT = '';
+    return raw(b).then(function (res) {
+      if (res && res.ok) { lsSet(LS_NONCE, null); return { ok: true, session: S, reverified: true }; }
+      if (res && res.auth && AUTH_LOST[res.auth]) forget(res.auth);
+      return res || { ok: false };
+    });
   }
   function forget(reason) {
     S = null; lsSet(LS_SESSION, null); idb('session', null);
@@ -130,5 +184,5 @@
   function get(action, extra) { return post(Object.assign({ action: action }, extra || {})); }
 
   w.VenusAPI = { init: init, setInvite: setInvite, hasLogin: hasLogin, session: session, email: email, ensureSession: ensureSession,
-    exchange: exchange, post: post, get: get, pinFlow: pinFlow, forget: forget };
+    exchange: exchange, post: post, get: get, pinFlow: pinFlow, forget: forget, setAtt: setAtt, hasAtt: hasAtt, googleUrl: googleUrl, reverify: reverify };
 })(window);

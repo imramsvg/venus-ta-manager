@@ -37,6 +37,8 @@
       VenusAPI.setInvite(e, k);
       try { history.replaceState(null, '', location.pathname + location.hash); } catch (err) {}
     }
+    // v14: back from the Google check page with a signed attestation (#att=...). Strip it from the URL at once.
+    if (ATT_HASH) VenusAPI.setAtt(ATT_HASH);
     return VenusAPI.init().then(function () {
       AUTH = { e: VenusAPI.email() };
       window.VENUS_AUTH = AUTH;
@@ -46,7 +48,12 @@
 
   function boot() {
     if (!VenusAPI.hasLogin()) { renderLogin(); return Promise.resolve(); }
-    return VenusAPI.post({ action: 'bootstrap' }, { noPrompt: true }).then(function (b) {
+    return VenusAPI.ensureSession().catch(function () { return null; }).then(function (x) {
+      if (x && x.needGoogle) return { _google: x };
+      return VenusAPI.post({ action: 'bootstrap' }, { noPrompt: true });
+    }).then(function (b) {
+      if (b && b._google) { renderGoogle(b._google); return; }
+      if (b && b.needGoogle) { renderGoogle(b); return; }
       if (b && b.pinGate) { renderPinGate(b); return; }
       if (!b || !b.ok) { var er = new Error((b && b.errors && b.errors[0]) || 'Could not load'); er.auth = b && b.auth; throw er; }
       return reconcileLocalTrip(b).then(function () {
@@ -89,6 +96,23 @@
     app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>Venus TA Manager</h2>' +
       '<p class="hint">Open the personal link that the office sent you. The first open logs this phone in; after that the app stays logged in (it stays signed in). If the phone is not used for 60 days, open the link again. / அலுவலகம் அனுப்பிய தனிப்பட்ட இணைப்பைத் திறக்கவும்.</p>' +
       (err ? '<div class="banner bad">' + esc(err) + '</div>' : '') + '</div>';
+  }
+
+  /** v14: a new phone must confirm the Google account (Gmail) assigned to this person before it is logged in. */
+  function renderGoogle(x) {
+    $('nav').hidden = true;
+    var who = x.email || VenusAPI.email() || '';
+    var mismatch = x.googleCode === 'MISMATCH';
+    var reverify = x.googleCode === 'REVERIFY';
+    app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>Confirm your Google account</h2>' +
+      '<p class="hint">' + (reverify ? 'The office asked every phone to confirm its Google account again. ' : 'For safety, a new phone is logged in only after you confirm the Google account (Gmail) assigned to you') +
+      (who ? ': <b>' + esc(who) + '</b>' : '') + '. / புதிய போனில் உள்நுழைய, உங்களுக்கு ஒதுக்கிய Gmail கணக்கை உறுதிசெய்யவும்.</p>' +
+      (mismatch ? '<div class="banner bad">This link is for <b>' + esc(who) + '</b>, but you are signed in to Google as <b>' + esc(x.googleEmail || '?') + '</b>. Login refused. Tap below and choose <b>' + esc(who) + '</b>. / தவறான Gmail — சரியான கணக்கைத் தேர்வுசெய்யவும்.</div>'
+        : (x.googleCode && x.googleCode !== 'NO_ATT' && x.errors && x.errors[0] ? '<div class="banner warn">' + esc(x.errors[0]) + '</div>' : '')) +
+      (x.attestUrl ? '<button class="btn lime" id="gGo">Continue with Google / Google மூலம் தொடரவும்</button>' +
+        '<p class="hint" style="margin-top:10px">Google shows your email to Venus only. If several Google accounts are signed in on this phone, pick ' + esc(who || 'yours') + '.</p>'
+        : '<div class="banner bad">Google check is not set up yet. Ask Ramachandran.</div>') + '</div>';
+    if ($('gGo')) $('gGo').onclick = function () { location.href = VenusAPI.googleUrl(x.attestUrl); };
   }
 
   // ---------- v13: PIN sheet (4 digits; set twice, or verify) ----------
@@ -476,20 +500,20 @@
     VenusAPI.post({ action: 'adminEmployees' }).then(function (r) {
       var rows = (r.employees || []);
       $('adminBody').innerHTML = '<div class="card"><h2>Employees</h2><div class="hint">Tap 📱 to see a person\'s logged-in phones (revoke one), reset their invite link, or (super admin) reset their PIN.</div><div class="list">' + rows.map(function (e) {
-        return '<div class="item"><div><b>' + esc(e.name) + '</b><small>' + esc(e.email) + ' · ' + esc(e.mobile || '') + ' · ' + esc(e.role) + (e.status && e.status !== 'ACTIVE' ? ' · ' + esc(e.status) : '') + '</small></div>' +
+        return '<div class="item"><div><b>' + esc(e.name) + '</b><small>' + esc(e.email) + ' · ' + esc(e.role) + (e.status && e.status !== 'ACTIVE' ? ' · ' + esc(e.status) : '') + '</small></div>' +
           '<button ' + small('ghost') + ' data-act="empdev" data-e="' + esc(e.email) + '" data-n="' + esc(e.name) + '">📱</button></div>';
       }).join('') + '</div><div id="devBox"></div>' +
-        '<h2 style="margin-top:16px">Add / edit</h2>' +
-        '<div class="hint">' + (sup ? 'Super admin: you can also set the role. Block/unblock and limits are in “Advances, EV, DA…”.' : 'Admins can add engineers and edit name, mobile, designation and manager of engineers. Role, admin rights, block/unblock and limits: super admin only.') + '</div>' +
-        '<label class="f"><span>Name</span><input id="en"></label><label class="f"><span>Email</span><input id="ee"></label>' +
-        '<label class="f"><span>Mobile</span><input id="em" placeholder="+91..."></label>' +
+        '<h2 style="margin-top:16px">' + (sup ? 'Add / edit' : 'Edit') + '</h2>' +
+        '<div class="hint">' + (sup ? 'Only you (super admin) can add employees, set their Gmail, manager, role and blocks. Login is only with the assigned Gmail (Google check on a new phone). Block/unblock and limits are in “Advances, EV, DA…”.' : 'Admins can edit only the name, designation and reminders of existing engineers. Adding people, Gmail/email, manager assignment, role and blocks: Ramachandran (super admin) only.') + '</div>' +
+        '<label class="f"><span>Name</span><input id="en"></label><label class="f"><span>Email (Gmail — the login)</span><input id="ee" type="email"></label>' +
         '<label class="f"><span>Designation</span><input id="ed"></label>' +
         (sup ? '<label class="f"><span>Role</span><select id="er"><option value="">(keep / engineer)</option><option value="service_engineer">Service Engineer</option><option value="service_manager">Service Manager</option><option value="accounts">Accounts</option><option value="technical_head">Technical Head</option></select></label>' : '') +
-        '<label class="f"><span>Manager email</span><input id="eman"></label>' +
+        (sup ? '<label class="f"><span>Manager email</span><input id="eman"></label>' : '') +
         '<button class="btn lime" id="esave" style="margin-top:12px">Save employee</button>' +
         '<div class="hint" id="elink"></div></div>';
       $('esave').onclick = function () {
-        var emp = { name: $('en').value, email: $('ee').value, mobile: $('em').value, designation: $('ed').value, manager_email: $('eman').value };
+        var emp = { name: $('en').value, email: $('ee').value, designation: $('ed').value };
+        if ($('eman')) emp.manager_email = $('eman').value;
         if ($('er') && $('er').value) emp.role = $('er').value;
         Object.keys(emp).forEach(function (k) { if (emp[k] === '' && k !== 'email' && k !== 'name') delete emp[k]; });
         VenusAPI.post({ action: 'adminSaveEmployee', employee: emp })
@@ -654,17 +678,19 @@
         '<label class="f"><span>Pay mode</span><select id="cbP"><option>Company cash</option><option>Company credit card</option></select></label>' +
         '<label class="f"><span>Details</span><input id="cbN"></label>' +
         '<button class="btn lime" id="cbS" style="margin-top:8px">Save company-booked ticket</button></div>' +
-        (B.employee.superAdmin ? '<div class="card"><h2>Block / archive engineer</h2><div class="hint">History is copied to Archive tabs and live sheets are renamed, not deleted. The token stops working. A later hire with the same mobile gets a new employee ID and new sheets.</div>' +
+        (B.employee.superAdmin ? '<div class="card"><h2>Block / archive engineer</h2><div class="hint">History is copied to Archive tabs and live sheets are renamed, not deleted. The token stops working. A later hire on the same email gets a new employee ID and new sheets.</div>' +
         '<label class="f"><span>Engineer</span><select id="blE">' + empOpts + '</select></label>' +
         '<label class="f"><span>Resignation date</span><input id="blD" type="date"></label>' +
         '<label class="f"><span>Reason</span><input id="blR"></label>' +
         '<button class="btn danger" id="blS" style="margin-top:8px">Block and archive</button></div>' +
-        '<div class="card"><h2>Roles</h2><div class="hint">Super admin can add or remove super admins and admins. Admins still sign in only with their personal link.</div>' +
+        '<div class="card"><h2>Roles</h2><div class="hint">Ramachandran is the only super admin (no other super admins can be added). You can set roles and admin rights. Everyone logs in only with their assigned Gmail.</div>' +
         '<label class="f"><span>Engineer</span><select id="rlE">' + empOpts + '</select></label>' +
         '<label class="f"><span>Role</span><select id="rlR"><option value="">(keep)</option><option>service_engineer</option><option>service_manager</option><option>accounts</option><option>technical_head</option><option>owner</option></select></label>' +
         '<label class="f"><span>Admin</span><select id="rlA"><option value="">(keep)</option><option value="Y">Yes</option><option value="N">No</option></select></label>' +
-        '<label class="f"><span>Super admin</span><select id="rlS"><option value="">(keep)</option><option value="Y">Yes</option><option value="N">No</option></select></label>' +
         '<button class="btn lime" id="rlGo" style="margin-top:8px">Save role</button></div>' +
+        '<div class="card"><h2>Google account check</h2><div class="hint">Every NEW phone login must confirm the assigned Gmail with Google. Phones already logged in stay logged in. Optional: make every phone confirm again (off by default).</div>' +
+        '<div class="hint" id="idcSt">Status: …</div>' +
+        '<button class="btn ghost" id="idcF" style="margin-top:8px">Force all phones to re-verify</button> <button class="btn ghost" id="idcC" style="margin-top:8px">Turn re-verify off</button></div>' +
         '<div class="card"><h2>Devices (soft binding)</h2><div class="hint">The device id lives in the phone localStorage and can be copied. Only super-admin devices are bound. A second device stays pending until approved here.</div><div class="list">' + (r.devices || []).map(function (d) {
           var did = d['Device ID'] || d.device_id || '';
           return '<div class="item"><div><b>' + esc(did) + '</b><small>' + esc(d.Email || d.email) + ' · ' + esc(d.Status || d.status) + '</small></div><div><button class="btn navy dev-ok" data-id="' + esc(did) + '">Approve</button> <button class="btn ghost dev-no" data-id="' + esc(did) + '">Revoke</button></div></div>';
@@ -680,8 +706,14 @@
         if (!confirm('Archive this engineer history and revoke their link? Data is not deleted.')) return;
         postA({ action: 'adminBlockEmployee', targetEmail: $('blE').value, resignedOn: $('blD').value, reason: $('blR').value });
       };
+      if ($('idcSt')) {
+        var idcShow = function (x) { if (x && x.ok) $('idcSt').textContent = 'Status: Google check ' + x.idCheck + (x.reverifyAfter ? ' · re-verify forced since ' + x.reverifyAfter + ' IST' : ' · re-verify off'); else if (x) toast((x.errors || ['Failed']).join(' ')); };
+        VenusAPI.post({ action: 'adminIdCheck', mode: 'status' }, { noPrompt: true }).then(idcShow).catch(function () {});
+        $('idcF').onclick = function () { if (confirm('Every phone (including yours) must confirm its Google account again. Continue?')) VenusAPI.post({ action: 'adminIdCheck', mode: 'forceReverify' }).then(idcShow); };
+        $('idcC').onclick = function () { VenusAPI.post({ action: 'adminIdCheck', mode: 'clearReverify' }).then(idcShow); };
+      }
       if ($('rlGo')) $('rlGo').onclick = function () {
-        postA({ action: 'adminSetRole', targetEmail: $('rlE').value, role: $('rlR').value, admin: $('rlA').value, superAdmin: $('rlS').value });
+        postA({ action: 'adminSetRole', targetEmail: $('rlE').value, role: $('rlR').value, admin: $('rlA').value });
       };
       Array.prototype.forEach.call(document.querySelectorAll('.dev-ok'), function (b) {
         b.onclick = function () { postA({ action: 'adminApproveDevice', targetDeviceId: b.getAttribute('data-id') }); };
@@ -1435,6 +1467,8 @@
     navigator.serviceWorker.register('sw.js', { scope: './' }).catch(function () {});
   }
 
+  // v14: capture #att=... (back from the Google check) before the hash is replaced, so it never stays in the URL/history
+  var ATT_HASH = (/^#att=([A-Za-z0-9_.=-]+)$/.exec(location.hash || '') || [])[1] || '';
   route = 'welcome'; // v12: welcome screen after the splash on every open
   try { history.replaceState(null, '', location.pathname + location.search + '#welcome'); } catch (e) {}
   requestPersistentStorage();

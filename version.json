@@ -1,1 +1,1 @@
-{"version":"pwa-v13","released":"2026-12-05","notes":"v13: device login (invite link -> per-phone token), app PIN for admin roles, trip Start/End fix, offline Start, server EV rate, approved-only advance balance"}
+{"version":"pwa-v14","released":"2026-12-06","notes":"v14: phone numbers removed; login only with the assigned Gmail (Google account check on every new phone); Ramachandran is the sole super admin"}

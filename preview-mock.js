@@ -35,7 +35,6 @@
       if (a === 'adminDevices') return Promise.resolve({ ok: true, rows: [{ deviceId: 'd1', name: 'Android · Chrome', status: 'REGISTERED', lastSeen: '2026-12-05 18:00:00', expiresAt: '2027-02-03', session: true }] });
       if (a === 'adminEmployees') return Promise.resolve({ ok: true, employees: [{ name: 'Ramachandran', email: 'iamramachandransvg@gmail.com', role: 'technical_head', designation: 'Technical Head' }] });
       if (a === 'adminApprovals') return Promise.resolve({ ok: true, rows: [{ id: 'DAY-1', name: 'Ramachandran', date: '2026-12-05', total: 1630, status: 'PENDING' }] });
-      if (a === 'adminLateList') return Promise.resolve({ ok: true, rows: [{ name: 'Ramachandran', email: 'iamramachandransvg@gmail.com', date: '2026-12-04', expiresAt: '2026-12-05 10:00:00', status: 'USED' }] });
       if (a === 'adminMonthReport' || a === 'adminWorkbook') return Promise.resolve({ ok: true, xlsxUrl: '#', emailMode: 'DRY_RUN' });
       if (a === 'shareCandidates') return Promise.resolve({ ok: true, scope: 'TEAM', people: [{ id: 'VE-02', name: 'Ravi Kumar' }, { id: 'VE-03', name: 'Mgr A' }], me: { id: 'VE-01', name: 'Preview Engineer' } });
       if (a === 'myReportPdf') return Promise.resolve({ ok: true, name: 'Venus-Preview-report.pdf', mime: 'application/pdf', base64: btoa('%PDF-1.4 preview') });

@@ -199,11 +199,10 @@
   }
 
   function viewHome() {
-    var late = B.lateApproval, pend = B.pendingTrip, trips = B.todayTrips || [];
+    var pend = B.pendingTrip, trips = B.todayTrips || [];
     app.innerHTML =
       (B._offline ? '<div class="banner warn">' + TE('offline_banner') + '</div>' : '') +
       statusCardHtml() +
-      (late ? '<div class="banner info">' + TE('late_banner', { d: late.date, t: hhmm(late.expiresAt) || late.expiresAt }) + '</div>' : '') +
       (pend ? '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(pend.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(pend.vehicle)) + ' · ' + TE('opening_km', { n: pend.openingOdo }) + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small>' + tripOngoingHtml(pend) + '<div style="margin-top:10px"><button class="btn lime" id="goEnd">' + TE('end_trip') + '</button></div></div>' : '') +
       '<div class="card welcome-ish"><div style="display:flex;align-items:center;gap:12px">' +
       '<button class="av-btn" id="homeAv" title="' + TE('profile_photo') + '">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 44) + '</button>' +
@@ -236,16 +235,15 @@
 
   function viewTrip() {
     if (B.pendingTrip) { go('end'); return; }
-    if ((B.todayTripCount || 0) >= (B.settings.MAX_TRIPS || 10) && !B.lateApproval) {
+    if ((B.todayTripCount || 0) >= (B.settings.MAX_TRIPS || 10)) {
       app.innerHTML = '<div class="card"><div class="banner bad">' + TE('max_trips_today', { n: B.settings.MAX_TRIPS || 10 }) + '</div><button class="btn ghost" id="back">' + TE('back') + '</button></div>';
       $('back').onclick = function () { go('home'); };
       return;
     }
-    draft = { clientId: uuid(), capturedAt: istNow(), mode: '', startPlace: '', endPlace: '', customerName: '', customerPlace: '', customerPhone: '', customerEmail: '', amount: '', attachYesterday: !!(B.lateApproval) };
+    draft = { clientId: uuid(), capturedAt: istNow(), mode: '', startPlace: '', endPlace: '', customerName: '', customerPlace: '', customerPhone: '', customerEmail: '', amount: '' };
     app.innerHTML = '<div class="card"><h2>' + TE('new_trip') + '</h2>' +
       '<div class="lab">' + TE('mode') + '</div><div class="chips" id="modes"></div>' +
       '<div class="hint">' + TE('time_locked', { t: draft.capturedAt }) + '</div>' +
-      (B.lateApproval ? '<label class="f" style="display:flex;align-items:center;justify-content:space-between"><span>' + TE('attach_late', { d: B.lateApproval.date }) + '</span><input type="checkbox" id="lateBox" checked style="width:auto;min-height:0"></label>' : '') +
       '<div id="formArea"></div></div>';
     var box = $('modes');
     var modeList = (B.modes || []).concat(B.expenseTypes || []).filter(function (m, i, a) { return a.indexOf(m) === i; });
@@ -351,7 +349,7 @@
   function submitExpense() {
     var body = { action: 'submitExpense', clientId: draft.clientId || uuid(), expense: {
       type: draft.mode, amount: draft.amount, payMode: draft.payMode || 'Own money', notes: draft.notes, capturedAt: draft.capturedAt || istNow(),
-      evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState, date: (draft.attachYesterday && B.lateApproval) ? B.lateApproval.date : '',
+      evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState,
       sharerIds: (draft.sharedOn && draft.sharers) ? draft.sharers.slice() : [],
       payerId: draft.sharedOn ? (draft.payerId || '') : ''
     } };
@@ -797,7 +795,6 @@
     { k: 'appr', t: 'Approvals', d: 'Approve / part-approve / reject days', fn: function () { adminApprovals(); }, lv: 'team', g: 'team' },
     { k: 'dash', t: 'Team dashboard', d: 'All uploads and engineer pages', route: 'dash', lv: 'team', g: 'team' },
     { k: 'brk', t: 'Daily breakdown', d: 'One engineer, one day: route, odometer, who paid', fn: function () { adminBreakdown(); }, lv: 'team', g: 'team' },
-    { k: 'late', t: 'Late-entry approvals', d: 'Allow a trip to go to yesterday', fn: function () { adminLate(); }, lv: 'team', g: 'team' },
     { k: 'bd', t: 'Backdate / re-edit requests', d: 'Grant or deny a 1-60 minute window', fn: function () { adminBackdates(); }, lv: 'team', g: 'team' },
     { k: 'ent', t: 'Admin entry / forgotten bill', d: 'Add an entry for an engineer', fn: function () { adminEntry(); }, lv: 'team', g: 'team' },
     { k: 'emp', t: 'Employees', d: 'Add, Gmail, designation, manager, phones', fn: function () { adminEmployees(); }, lv: 'super', g: 'people' },
@@ -1006,38 +1003,13 @@
   function adminSettings() {
     var s = B.settings;
     $('adminBody').innerHTML = '<div class="card"><h2>Settings (editable anytime)</h2>' +
-      ['BIKE_RATE_PER_KM', 'CAR_RATE_PER_KM', 'TAXI_WARN_ABOVE', 'AUTO_WARN_ABOVE', 'MAX_TRIPS', 'LATE_SYNC_HOURS', 'CLOCK_SKEW_MINUTES', 'LATE_APPROVAL_HOURS'].map(function (k) {
+      ['BIKE_RATE_PER_KM', 'CAR_RATE_PER_KM', 'TAXI_WARN_ABOVE', 'AUTO_WARN_ABOVE', 'MAX_TRIPS', 'LATE_SYNC_HOURS', 'CLOCK_SKEW_MINUTES'].map(function (k) {
         return '<label class="f"><span>' + k + '</span><input data-k="' + k + '" inputmode="decimal" value="' + esc(s[k]) + '"></label>';
       }).join('') + '<button class="btn lime" id="ssave" style="margin-top:12px">Save settings</button></div>';
     $('ssave').onclick = function () {
       var values = {};
       Array.prototype.forEach.call(document.querySelectorAll('[data-k]'), function (i) { values[i.getAttribute('data-k')] = i.value; });
       VenusAPI.post({ action: 'adminSettings', values: values }).then(function (r) { if (r.ok) { toast('Settings saved'); boot(); } else toast((r.errors || []).join(' ')); });
-    };
-  }
-  function adminLate() {
-    $('adminBody').innerHTML = '<div class="card"><h2>Late-entry approval</h2>' +
-      '<div class="hint">After midnight, a trip can be attached to yesterday only if you enable this for that engineer + date. Single-use, expires in LATE_APPROVAL_HOURS. / நள்ளிரவுக்குப் பிறகு நேற்று தேதிக்கு இது தேவை.</div>' +
-      '<label class="f"><span>Employee email</span><input id="le"></label>' +
-      '<label class="f"><span>Date (yyyy-mm-dd)</span><input id="ld" placeholder="2026-12-04"></label>' +
-      '<button class="btn lime" id="lon" style="margin-top:12px">Enable late entry</button>' +
-      '<button class="btn danger" id="loff" style="margin-top:8px">Cancel approval</button>' +
-      '<div id="llist" class="list" style="margin-top:12px"></div></div>';
-    function refresh() {
-      VenusAPI.post({ action: 'adminLateList' }).then(function (r) {
-        $('llist').innerHTML = (r.rows || []).slice().reverse().slice(0, 20).map(function (x) {
-          return '<div class="item"><div><b>' + esc(x.name || x.email) + '</b><small>' + esc(x.date) + ' · exp ' + esc(x.expiresAt) + '</small></div><span class="pill">' + esc(x.status) + '</span></div>';
-        }).join('') || '<div class="hint">None yet.</div>';
-      });
-    }
-    refresh();
-    $('lon').onclick = function () {
-      VenusAPI.post({ action: 'adminLateApproval', targetEmail: $('le').value, date: $('ld').value }).then(function (r) {
-        toast(r.ok ? 'Enabled until ' + r.expiresAt : (r.errors || []).join(' ')); refresh();
-      });
-    };
-    $('loff').onclick = function () {
-      VenusAPI.post({ action: 'adminLateApproval', targetEmail: $('le').value, date: $('ld').value, cancel: true }).then(function () { toast('Cancelled'); refresh(); });
     };
   }
   function adminApprovals() {
@@ -1627,7 +1599,7 @@
     var trip = {
       clientId: draft.clientId || uuid(), mode: draft.mode, startPlace: draft.startPlace, endPlace: draft.endPlace,
       customer: { id: draft.customerId, name: draft.customerName, place: draft.customerPlace, phone: draft.customerPhone, email: draft.customerEmail },
-      amount: draft.amount, capturedAt: draft.capturedAt, requestedDate: ($('lateBox') && $('lateBox').checked && B.lateApproval) ? B.lateApproval.date : '',
+      amount: draft.amount, capturedAt: draft.capturedAt,
       closingOdo: draft.closingOdo, openingPhoto: photoRef(draft.openingPhoto), closingPhoto: photoRef(draft.closingPhoto), billPhoto: photoRef(draft.billPhoto)
     };
     var pt = B.pendingTrip;

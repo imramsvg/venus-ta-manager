@@ -16,9 +16,9 @@
   window.VenusApp = {
     setSyncBadge: function (online, pending) {
       var el = $('syncBadge'); if (!el) return;
-      if (!online) { el.className = 'sync off'; el.textContent = 'Offline' + (pending ? ' · ' + pending : ''); }
-      else if (pending) { el.className = 'sync pend'; el.textContent = 'Syncing · ' + pending; }
-      else { el.className = 'sync ok'; el.textContent = 'Online'; }
+      if (!online) { el.className = 'sync off'; el.textContent = T('badge_offline') + (pending ? ' · ' + pending : ''); }
+      else if (pending) { el.className = 'sync pend'; el.textContent = T('badge_syncing') + ' · ' + pending; }
+      else { el.className = 'sync ok'; el.textContent = T('badge_online'); }
       if (window.__v12Badge) window.__v12Badge(online, pending);
     },
     // v13: after queued items reach the server, refresh (server pending trip replaces the phone copy) when not mid-form
@@ -54,8 +54,9 @@
     }).then(function (b) {
       if (b && b._google) { renderGoogle(b._google); return; }
       if (b && b.needGoogle) { renderGoogle(b); return; }
-      if (b && b.pinGate) { renderPinGate(b); return; }
-      if (!b || !b.ok) { var er = new Error((b && b.errors && b.errors[0]) || 'Could not load'); er.auth = b && b.auth; throw er; }
+      if (b && b.pinGate) { adoptLanguage(b.employee); renderPinGate(b); return; }
+      if (!b || !b.ok) { var er = new Error((b && b.errors && b.errors[0]) || T('could_not_load')); er.auth = b && b.auth; throw er; }
+      adoptLanguage(b.employee);
       return reconcileLocalTrip(b).then(function () {
         B = b;
         AUTH = { e: b.employee.email };
@@ -71,12 +72,20 @@
           return VenusDB.get('localTrip').then(function (lt) {
             B = cached; B._offline = true;
             if (lt && !B.pendingTrip) B.pendingTrip = lt;
-            $('nav').hidden = false; $('navAdmin').hidden = !cached.employee.admin; render(); toast('Offline — using last saved data / இணையம் இல்லை');
+            $('nav').hidden = false; $('navAdmin').hidden = !cached.employee.admin; render(); toast(T('offline_cached'));
           });
         }
         renderLogin(e.message);
       });
     });
+  }
+
+  /** v15: the account language wins on a new phone; a choice made on this phone before it reached the server is sent up. */
+  function adoptLanguage(emp) {
+    var sl = I.norm ? I.norm(emp && emp.language) : '';
+    if (I.unsynced() || (!sl && I.chosen && I.chosen())) { if (VenusAPI.syncLanguage) VenusAPI.syncLanguage(I.get()); return; }
+    if (sl && sl !== I.get()) { I.set(sl, true); document.documentElement.lang = sl; }
+    else if (sl) I.markSynced();
   }
 
   /** v13 offline Start: a trip started offline lives on the phone until its startTrip syncs; then the server copy wins. */
@@ -94,8 +103,9 @@
   function renderLogin(err) {
     $('nav').hidden = true;
     app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>Venus TA Manager</h2>' +
-      '<p class="hint">Open the personal link that the office sent you. The first open logs this phone in; after that the app stays logged in (it stays signed in). If the phone is not used for 60 days, open the link again. / அலுவலகம் அனுப்பிய தனிப்பட்ட இணைப்பைத் திறக்கவும்.</p>' +
-      (err ? '<div class="banner bad">' + esc(err) + '</div>' : '') + '</div>';
+      '<p class="hint">' + TE('login_hint') + '</p>' +
+      (err ? '<div class="banner bad">' + esc(err) + '</div>' : '') + langCard('lLang') + '</div>';
+    bindLang('lLang', function () { renderLogin(err); });
   }
 
   /** v14: a new phone must confirm the Google account (Gmail) assigned to this person before it is logged in. */
@@ -104,31 +114,32 @@
     var who = x.email || VenusAPI.email() || '';
     var mismatch = x.googleCode === 'MISMATCH';
     var reverify = x.googleCode === 'REVERIFY';
-    app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>Confirm your Google account</h2>' +
-      '<p class="hint">' + (reverify ? 'The office asked every phone to confirm its Google account again. ' : 'For safety, a new phone is logged in only after you confirm the Google account (Gmail) assigned to you') +
-      (who ? ': <b>' + esc(who) + '</b>' : '') + '. / புதிய போனில் உள்நுழைய, உங்களுக்கு ஒதுக்கிய Gmail கணக்கை உறுதிசெய்யவும்.</p>' +
-      (mismatch ? '<div class="banner bad">This link is for <b>' + esc(who) + '</b>, but you are signed in to Google as <b>' + esc(x.googleEmail || '?') + '</b>. Login refused. Tap below and choose <b>' + esc(who) + '</b>. / தவறான Gmail — சரியான கணக்கைத் தேர்வுசெய்யவும்.</div>'
+    app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>' + TE('g_title') + '</h2>' +
+      '<p class="hint">' + TE(reverify ? 'g_reverify' : 'g_new') +
+      (who ? ': <b>' + esc(who) + '</b>' : '') + '.</p>' +
+      (mismatch ? '<div class="banner bad">' + I.t('g_mismatch', { a: '<b>' + esc(who) + '</b>', b: '<b>' + esc(x.googleEmail || '?') + '</b>' }) + '</div>'
         : (x.googleCode && x.googleCode !== 'NO_ATT' && x.errors && x.errors[0] ? '<div class="banner warn">' + esc(x.errors[0]) + '</div>' : '')) +
-      (x.attestUrl ? '<button class="btn lime" id="gGo">Continue with Google / Google மூலம் தொடரவும்</button>' +
-        '<p class="hint" style="margin-top:10px">Google shows your email to Venus only. If several Google accounts are signed in on this phone, pick ' + esc(who || 'yours') + '.</p>'
-        : '<div class="banner bad">Google check is not set up yet. Ask Ramachandran.</div>') + '</div>';
+      (x.attestUrl ? '<button class="btn lime" id="gGo">' + TE('g_btn') + '</button>' +
+        '<p class="hint" style="margin-top:10px">' + TE('g_pick', { a: who || 'your Gmail' }) + '</p>'
+        : '<div class="banner bad">' + TE('g_notset') + '</div>') + langCard('gLang') + '</div>';
+    bindLang('gLang', function () { renderGoogle(x); });
     if ($('gGo')) $('gGo').onclick = function () { location.href = VenusAPI.googleUrl(x.attestUrl); };
   }
 
   // ---------- v13: PIN sheet (4 digits; set twice, or verify) ----------
-  window.VenusOnAuthLost = function (reason) { B = null; renderLogin(reason === 'REVOKED' ? 'This phone was removed by the office. Open your personal link again. / இந்த சாதனம் நீக்கப்பட்டது.' : reason === 'EXPIRED' ? 'Login expired after 60 days without use. Open your personal link again.' : reason === 'BLOCKED' ? 'This account is blocked. Contact the office.' : 'Please open your personal link again.'); };
+  window.VenusOnAuthLost = function (reason) { B = null; renderLogin(T(reason === 'REVOKED' ? 'auth_revoked' : reason === 'EXPIRED' ? 'auth_expired' : reason === 'BLOCKED' ? 'auth_blocked' : 'auth_open_link')); };
   window.VenusPinPrompt = function (mode, msg) {
     return new Promise(function (resolve) {
       var old = $('pinSheet'); if (old) old.parentNode.removeChild(old);
       var o = document.createElement('div'); o.id = 'pinSheet'; o.className = 'upd-overlay';
-      var title = mode === 'SET' ? 'Set your 4-digit app PIN / PIN அமைக்கவும்' : mode === 'LOCKED' ? 'PIN locked / PIN பூட்டப்பட்டது' : 'Enter your PIN / PIN உள்ளிடவும்';
+      var title = T(mode === 'SET' ? 'pin_set_title' : mode === 'LOCKED' ? 'pin_locked_title' : 'pin_enter_title');
       var inp = function (id, ph) { return '<input id="' + id + '" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="' + ph + '" style="font-size:28px;letter-spacing:12px;text-align:center">'; };
       o.innerHTML = '<div class="sheet-card" style="text-align:center"><h2>🔒 ' + esc(title) + '</h2>' +
         (msg ? '<div class="banner ' + (mode === 'LOCKED' ? 'bad' : 'warn') + '">' + esc(msg) + '</div>' : '') +
-        (mode === 'LOCKED' ? '<p class="hint">Ask the super admin to reset your PIN.</p>' :
-          '<label class="f">' + inp('pin1', '••••') + '</label>' + (mode === 'SET' ? '<label class="f"><span>Again / மீண்டும்</span>' + inp('pin2', '••••') + '</label><div class="hint">Not 0000, 1111 or 1234. Needed on a new phone and for money/role changes.</div>' : '')) +
-        (mode === 'LOCKED' ? '' : '<button class="btn lime" id="pinOk" style="margin-top:12px">OK</button>') +
-        '<button class="btn ghost" id="pinNo" style="margin-top:8px">' + (mode === 'LOCKED' ? 'Close' : 'Cancel') + '</button></div>';
+        (mode === 'LOCKED' ? '<p class="hint">' + TE('pin_locked_hint') + '</p>' :
+          '<label class="f">' + inp('pin1', '••••') + '</label>' + (mode === 'SET' ? '<label class="f"><span>' + TE('pin_again') + '</span>' + inp('pin2', '••••') + '</label><div class="hint">' + TE('pin_rules') + '</div>' : '')) +
+        (mode === 'LOCKED' ? '' : '<button class="btn lime" id="pinOk" style="margin-top:12px">' + TE('ok') + '</button>') +
+        '<button class="btn ghost" id="pinNo" style="margin-top:8px">' + TE(mode === 'LOCKED' ? 'close' : 'cancel') + '</button></div>';
       document.body.appendChild(o);
       function done(v) { if (o.parentNode) o.parentNode.removeChild(o); resolve(v); }
       $('pinNo').onclick = function () { done(null); };
@@ -136,8 +147,8 @@
         setTimeout(function () { if ($('pin1')) $('pin1').focus(); }, 50);
         $('pinOk').onclick = function () {
           var a = $('pin1').value, b2 = $('pin2') ? $('pin2').value : a;
-          if (!/^\d{4}$/.test(a)) { toast('4 digits / 4 எண்கள்'); return; }
-          if (a !== b2) { toast('PINs do not match / PIN பொருந்தவில்லை'); return; }
+          if (!/^\d{4}$/.test(a)) { toast(T('pin_4digits')); return; }
+          if (a !== b2) { toast(T('pin_nomatch')); return; }
           done({ pin: a });
         };
       }
@@ -147,8 +158,9 @@
     $('nav').hidden = true;
     var mode = b.pinGate;
     app.innerHTML = '<div class="card login"><div class="logo">V</div><h2>' + esc(b.employee && b.employee.name || 'Venus') + '</h2>' +
-      '<p class="hint">' + (mode === 'SET' ? 'Your role needs a 4-digit app PIN on this phone. Set it once. / உங்கள் பங்கிற்கு PIN தேவை.' : mode === 'LOCKED' ? 'Your PIN is locked after 5 wrong tries. Ask the super admin to reset it.' : 'New phone: enter your app PIN once. / புதிய சாதனம்: PIN உள்ளிடவும்.') + '</p>' +
-      (mode === 'LOCKED' ? '' : '<button class="btn lime" id="pinGo">' + (mode === 'SET' ? 'Set PIN' : 'Enter PIN') + '</button>') + '</div>';
+      '<p class="hint">' + TE(mode === 'SET' ? 'pin_gate_set' : mode === 'LOCKED' ? 'pin_gate_locked' : 'pin_gate_verify') + '</p>' +
+      (mode === 'LOCKED' ? '' : '<button class="btn lime" id="pinGo">' + TE(mode === 'SET' ? 'pin_set_btn' : 'pin_enter_btn') + '</button>') + langCard('pLang') + '</div>';
+    bindLang('pLang', function () { renderPinGate(b); });
     if ($('pinGo')) $('pinGo').onclick = function () { VenusAPI.pinFlow(mode).then(function (ok) { if (ok) boot(); }); };
   }
 
@@ -169,102 +181,102 @@
   function viewHome() {
     var late = B.lateApproval, pend = B.pendingTrip, trips = B.todayTrips || [];
     app.innerHTML =
-      (B._offline ? '<div class="banner warn">' + esc(L('offline_banner', 'You are offline. Trips will be saved on this phone and synced later. / இணையம் இல்லை — பயணங்கள் பின்னர் அனுப்பப்படும்.')) + '</div>' : '') +
+      (B._offline ? '<div class="banner warn">' + TE('offline_banner') + '</div>' : '') +
       statusCardHtml() +
-      (late ? '<div class="banner info"><b>Late entry approved for ' + esc(late.date) + '</b> until ' + esc(hhmm(late.expiresAt) || late.expiresAt) + '. New trips can be attached to that date. / தாமத அனுமதி உண்டு.</div>' : '') +
-      (pend ? '<div class="banner trip"><b>🟢 Trip started at ' + esc(hhmm(pend.startedAt)) + ', add closing odometer</b><small style="color:#cbd5e1">' + esc(pend.vehicle) + ' · opening ' + esc(pend.openingOdo) + ' km' + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small><div style="margin-top:10px"><button class="btn lime" id="goEnd">' + esc(L('end_trip', 'End trip / பயணம் முடி')) + '</button></div></div>' : '') +
+      (late ? '<div class="banner info">' + TE('late_banner', { d: late.date, t: hhmm(late.expiresAt) || late.expiresAt }) + '</div>' : '') +
+      (pend ? '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(pend.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(pend.vehicle)) + ' · ' + TE('opening_km', { n: pend.openingOdo }) + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small><div style="margin-top:10px"><button class="btn lime" id="goEnd">' + TE('end_trip') + '</button></div></div>' : '') +
       '<div class="card welcome-ish"><div style="display:flex;align-items:center;gap:12px">' +
-      '<button class="av-btn" id="homeAv" title="Profile photo">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 44) + '</button>' +
+      '<button class="av-btn" id="homeAv" title="' + TE('profile_photo') + '">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 44) + '</button>' +
       '<div><b>' + esc(B.employee.name) + '</b><div class="hint">' + esc(B.employee.designation || B.employee.role) + ' · ' + esc(B.employee.email) + '</div></div></div>' +
-      '<div class="kpi"><div><b>' + (B.todayTripCount || 0) + ' / ' + (B.settings.MAX_TRIPS || 10) + '</b><span class="hint">' + esc(L('trips_today', 'Trips today')) + '</span></div>' +
-      '<div><b>' + inr((trips || []).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0)) + '</b><span class="hint">' + esc(L('today_claim', 'Today claim')) + '</span></div>' +
-      '<div><b>₹' + B.rates.Bike + '/₹' + B.rates.Car + '</b><span class="hint">Bike / Car km</span></div></div>' +
-      (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">Advance balance (advances − approved claims)</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">EV credit balance</span></div></div>' : '') +
-      ((B.deviceBinding && B.deviceBinding.required && !B.deviceBinding.ok) ? '<div class="banner warn">' + esc((B.deviceBinding.errors && B.deviceBinding.errors[0]) || 'This device is waiting for super-admin approval. Binding is soft (stored on the phone).') + '</div>' : '') +
+      '<div class="kpi"><div><b>' + (B.todayTripCount || 0) + ' / ' + (B.settings.MAX_TRIPS || 10) + '</b><span class="hint">' + TE('trips_today') + '</span></div>' +
+      '<div><b>' + inr((trips || []).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0)) + '</b><span class="hint">' + TE('today_claim') + '</span></div>' +
+      '<div><b>₹' + B.rates.Bike + '/₹' + B.rates.Car + '</b><span class="hint">' + TE('bike_car_km') + '</span></div></div>' +
+      (B.money ? '<div class="money"><div><b>' + inr((B.money.advances && B.money.advances.balance) || 0) + '</b><span class="hint">' + TE('advance_balance') + '</span></div><div><b>' + inr((B.money.ev && B.money.ev.balance) || 0) + '</b><span class="hint">' + TE('ev_balance') + '</span></div></div>' : '') +
+      ((B.deviceBinding && B.deviceBinding.required && !B.deviceBinding.ok) ? '<div class="banner warn">' + esc((B.deviceBinding.errors && B.deviceBinding.errors[0]) || T('device_wait')) + '</div>' : '') +
       '</div>' +
       v11HomeCards() +
-      '<div class="card"><h2>' + esc(L('today', 'Today')) + ' · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
-      (trips.length ? trips.map(tripRow).join('') : '<div class="hint">' + esc(L('no_trips', 'No trips yet. Tap + Trip after each visit. / இன்னும் பயணம் இல்லை.')) + '</div>') +
-      '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ ' + esc(L('new_trip', 'New trip / புதிய பயணம்')) + '</button></div>' +
-      '<div class="card"><label class="f" style="margin:0"><span>🌐 ' + esc(T('language')) + '</span>' + I.select('hLang') + '</label>' + langNote() + '</div>' +
+      '<div class="card"><h2>' + TE('today') + ' · ' + esc(B.today) + '</h2><div class="list" id="tripList">' +
+      (trips.length ? trips.map(tripRow).join('') : '<div class="hint">' + TE('no_trips') + '</div>') +
+      '</div><button class="btn lime" id="goTrip" style="margin-top:12px">+ ' + TE('new_trip') + '</button></div>' +
+      langCard('hLang', true) +
       securityCardHtml();
     var gt = $('goTrip'); if (gt) gt.onclick = function () { go(pend ? 'end' : 'trip'); };
     var ge = $('goEnd'); if (ge) ge.onclick = function () { go('end'); };
     if ($('homeAv')) $('homeAv').onclick = profilePhotoSheet;
-    if ($('hLang')) $('hLang').onchange = function () { I.set(this.value); render(); };
+    bindLang('hLang', render);
     bindV11Home();
     bindSecurityCard();
   }
   function tripRow(t) {
-    return '<div class="item"><div><b>' + esc(t.mode) + (t.customer ? ' · ' + esc(t.customer) : '') + '</b><small>' +
+    return '<div class="item"><div><b>' + esc(modeL(t.mode)) + (t.customer ? ' · ' + esc(t.customer) : '') + '</b><small>' +
       esc([t.from, t.to].filter(Boolean).join(' → ')) + (t.capturedAt ? ' · ' + esc(hhmm(t.capturedAt)) : '') + '</small></div>' +
-      '<div style="text-align:right"><b>' + inr(t.amount) + '</b><br><span class="pill ' + (t.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(t.status || '') + '</span></div></div>';
+      '<div style="text-align:right"><b>' + inr(t.amount) + '</b><br><span class="pill ' + (t.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(t.status)) + '</span></div></div>';
   }
 
   function viewTrip() {
     if (B.pendingTrip) { go('end'); return; }
     if ((B.todayTripCount || 0) >= (B.settings.MAX_TRIPS || 10) && !B.lateApproval) {
-      app.innerHTML = '<div class="card"><div class="banner bad">Maximum 10 trips today. / இன்று 10 பயணங்கள் முடிந்தன.</div><button class="btn ghost" id="back">Back</button></div>';
+      app.innerHTML = '<div class="card"><div class="banner bad">' + TE('max_trips_today', { n: B.settings.MAX_TRIPS || 10 }) + '</div><button class="btn ghost" id="back">' + TE('back') + '</button></div>';
       $('back').onclick = function () { go('home'); };
       return;
     }
     draft = { clientId: uuid(), capturedAt: istNow(), mode: '', startPlace: '', endPlace: '', customerName: '', customerPlace: '', customerPhone: '', customerEmail: '', amount: '', attachYesterday: !!(B.lateApproval) };
-    app.innerHTML = '<div class="card"><h2>New trip / புதிய பயணம்</h2>' +
-      '<div class="lab">Mode / பயண முறை</div><div class="chips" id="modes"></div>' +
-      '<div class="hint">Date & time are locked to now (device): <b>' + esc(draft.capturedAt) + ' IST</b>. They cannot be edited. / தேதி நேரம் மாற்ற முடியாது.</div>' +
-      (B.lateApproval ? '<label class="f" style="display:flex;align-items:center;justify-content:space-between"><span>Attach to ' + esc(B.lateApproval.date) + ' (late approval)</span><input type="checkbox" id="lateBox" checked style="width:auto;min-height:0"></label>' : '') +
+    app.innerHTML = '<div class="card"><h2>' + TE('new_trip') + '</h2>' +
+      '<div class="lab">' + TE('mode') + '</div><div class="chips" id="modes"></div>' +
+      '<div class="hint">' + TE('time_locked', { t: draft.capturedAt }) + '</div>' +
+      (B.lateApproval ? '<label class="f" style="display:flex;align-items:center;justify-content:space-between"><span>' + TE('attach_late', { d: B.lateApproval.date }) + '</span><input type="checkbox" id="lateBox" checked style="width:auto;min-height:0"></label>' : '') +
       '<div id="formArea"></div></div>';
     var box = $('modes');
     var modeList = (B.modes || []).concat(B.expenseTypes || []).filter(function (m, i, a) { return a.indexOf(m) === i; });
     if (!modeList.length) modeList = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'Food', 'DA', 'Other', 'EXTRA'];
     modeList.forEach(function (m) {
-      var b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = m; b.onclick = function () { draft.mode = m; paintModes(); formForMode(); };
+      var b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = modeL(m); b.setAttribute('data-m', m); b.onclick = function () { draft.mode = m; paintModes(); formForMode(); };
       box.appendChild(b);
     });
-    function paintModes() { Array.prototype.forEach.call(box.children, function (c) { c.classList.toggle('on', c.textContent === draft.mode); }); }
+    function paintModes() { Array.prototype.forEach.call(box.children, function (c) { c.classList.toggle('on', c.getAttribute('data-m') === draft.mode); }); }
   }
 
   function formForMode() {
     var area = $('formArea'); if (!area) return;
     var optionalStart = /^(Auto|Taxi|Bus|Train|Flight|Petrol|EV Charging)$/.test(draft.mode);
     if (draft.mode === 'Bike' || draft.mode === 'Car') {
-      area.innerHTML = '<div class="banner info">For ' + esc(draft.mode) + ', first start the trip with destination and a live opening odometer photo. At the site, end the trip with the closing photo. / முதலில் Start trip, தளத்தில் End trip.</div>' +
-        '<button class="btn navy" id="toStart">Start ' + esc(draft.mode) + ' trip</button>';
+      area.innerHTML = '<div class="banner info">' + TE('bike_first_start', { m: modeL(draft.mode) }) + '</div>' +
+        '<button class="btn navy" id="toStart">' + TE('start_mode_trip', { m: modeL(draft.mode) }) + '</button>';
       $('toStart').onclick = function () { draft.vehicle = draft.mode; go('start'); };
       return;
     }
     if (optionalStart) {
-      area.innerHTML = '<div class="banner info">Optional: start the trip now to lock GPS, then end it later with the bill. Or enter it in one step below. / விருப்ப தொடக்கம்.</div>' +
-        '<button class="btn navy" id="toStart" style="margin-bottom:10px">Start trip (GPS) / பயணம் தொடங்கு</button>' +
-        fieldsHtml(false) + '<button class="btn lime" id="submitTrip">Save in one step / ஒரே படி</button>';
+      area.innerHTML = '<div class="banner info">' + TE('optional_start') + '</div>' +
+        '<button class="btn navy" id="toStart" style="margin-bottom:10px">' + TE('start_trip_gps') + '</button>' +
+        fieldsHtml(false) + '<button class="btn lime" id="submitTrip">' + TE('save_one_step') + '</button>';
       $('toStart').onclick = function () { draft.vehicle = draft.mode; draft.skipOdo = true; go('start'); };
       bindFields(area, false);
       $('submitTrip').onclick = function () { submitPublic(); };
       return;
     }
-    area.innerHTML = expenseHtml() + '<button class="btn lime" id="submitTrip">Save expense / செலவு சேமி</button>';
+    area.innerHTML = expenseHtml() + '<button class="btn lime" id="submitTrip">' + TE('save_expense') + '</button>';
     bindExpense();
     $('submitTrip').onclick = function () { submitExpense(); };
   }
   function payModeHtml() {
     var modes = B.payModes || ['Own money', 'Company cash', 'Company credit card'];
     draft.payMode = draft.payMode || 'Own money';
-    return '<div class="lab">Pay mode / செலுத்தும் முறை</div><div class="chips" id="payModes">' + modes.map(function (m) {
-      return '<button class="chip' + (m === draft.payMode ? ' on' : '') + '" type="button" data-pm="' + esc(m) + '">' + esc(m) + '</button>';
-    }).join('') + '</div><div class="hint">Only <b>Own money</b> is claimable reimbursement. Company cash / credit card are shown as company-paid. / சொந்த பணம் மட்டுமே கோரல்.</div>';
+    return '<div class="lab">' + TE('pay_mode') + '</div><div class="chips" id="payModes">' + modes.map(function (m) {
+      return '<button class="chip' + (m === draft.payMode ? ' on' : '') + '" type="button" data-pm="' + esc(m) + '">' + esc(pmL(m)) + '</button>';
+    }).join('') + '</div><div class="hint">' + TE('pay_hint') + '</div>';
   }
   function expenseHtml() {
-    var evOpts = (B.evRates || []).map(function (r) { return '<option value="' + esc(r.location) + '"' + (draft.evLocation === r.location ? ' selected' : '') + '>' + esc(r.location) + ' · ₹' + esc(r.rate) + '/unit</option>'; }).join('');
+    var evOpts = (B.evRates || []).map(function (r) { return '<option value="' + esc(r.location) + '"' + (draft.evLocation === r.location ? ' selected' : '') + '>' + esc(r.location) + ' · ₹' + esc(r.rate) + TE('per_unit') + '</option>'; }).join('');
     var stOpts = (B.states || []).map(function (s) { return '<option' + (draft.daState === s ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
     var people = ((B._adminEmployees) || (B.colleagues) || []).concat([B.employee]).filter(function (e, i, a) { return e && a.findIndex(function (x) { return x.email === e.email; }) === i; });
     return payModeHtml() +
-      (draft.mode === 'EV Charging' ? '<label class="f"><span>Charging location</span><select id="evLocation"><option value="">Select / தேர்வு</option>' + evOpts + '</select></label>' +
-        '<label class="f"><span>Units</span><input id="evUnits" inputmode="decimal" value="' + esc(draft.evUnits || '') + '"></label><div class="hint" id="evHint"></div>' :
-       draft.mode === 'DA' ? '<label class="f"><span>State / UT</span><select id="daState"><option value="">Select state</option>' + stOpts + '</select></label><div class="hint">Your DA rate is filled automatically. / DA வீதம் தானாக வரும்.</div>' :
-       '<label class="f"><span>Amount ₹ (numbers only)</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"></label>') +
-      ((draft.mode === 'Lodge' || draft.mode === 'Food') ? '<div class="lab">Shared stay? / பகிர்ந்த தங்குமிடம்</div><label class="f" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="sharedOn" style="width:auto;min-height:0"' + (draft.sharedOn ? ' checked' : '') + '> Yes, lodge/food was shared</label><div id="shareBox" class="share-list"></div>' : '') +
-      '<label class="f"><span>Notes</span><input id="notes" value="' + esc(draft.notes || '') + '"></label>' +
-      ((draft.mode === 'Lodge' && B.lodgeLimit) ? '<div class="hint">Your lodge limit: ₹' + esc(B.lodgeLimit) + '</div>' : '');
+      (draft.mode === 'EV Charging' ? '<label class="f"><span>' + TE('charging_location') + '</span><select id="evLocation"><option value="">' + TE('select') + '</option>' + evOpts + '</select></label>' +
+        '<label class="f"><span>' + TE('units') + '</span><input id="evUnits" inputmode="decimal" value="' + esc(draft.evUnits || '') + '"></label><div class="hint" id="evHint"></div>' :
+       draft.mode === 'DA' ? '<label class="f"><span>' + TE('state_ut') + '</span><select id="daState"><option value="">' + TE('select_state') + '</option>' + stOpts + '</select></label><div class="hint">' + TE('da_auto') + '</div>' :
+       '<label class="f"><span>' + TE('amount_numbers') + '</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"></label>') +
+      ((draft.mode === 'Lodge' || draft.mode === 'Food') ? '<div class="lab">' + TE('shared_stay') + '</div><label class="f" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="sharedOn" style="width:auto;min-height:0"' + (draft.sharedOn ? ' checked' : '') + '> ' + TE('shared_yes') + '</label><div id="shareBox" class="share-list"></div>' : '') +
+      '<label class="f"><span>' + TE('notes') + '</span><input id="notes" value="' + esc(draft.notes || '') + '"></label>' +
+      ((draft.mode === 'Lodge' && B.lodgeLimit) ? '<div class="hint">' + TE('lodge_limit_hint', { n: B.lodgeLimit }) + '</div>' : '');
   }
   function bindExpense() {
     bindPayMode();
@@ -281,8 +293,8 @@
     var h = $('evHint'); if (!h) return;
     var loc = (B.evRates || []).filter(function (r) { return r.location === draft.evLocation; })[0];
     var u = Number(draft.evUnits);
-    if (loc && u) h.textContent = 'Amount = ' + u + ' × ₹' + loc.rate + ' = ₹' + Math.round(u * loc.rate * 100) / 100;
-    else h.textContent = loc ? 'Rate ₹' + loc.rate + ' / unit' : 'Pick a location set by admin.';
+    if (loc && u) h.textContent = T('ev_amount', { u: u, r: loc.rate, a: Math.round(u * loc.rate * 100) / 100 });
+    else h.textContent = loc ? T('ev_rate', { r: loc.rate }) : T('ev_pick');
   }
   function renderShare() {
     var box = $('shareBox'); if (!box) return;
@@ -290,11 +302,11 @@
     VenusAPI.post({ action: 'adminEmployees' }).then(function (r) {
       var rows = (r && r.employees) || [];
       B.colleagues = rows;
-      box.innerHTML = '<div class="hint">Who is sharing, and who paid? The payer claims the full amount; others get a company-paid / shared info row they cannot claim.</div>' +
+      box.innerHTML = '<div class="hint">' + TE('share_hint') + '</div>' +
         rows.map(function (e) {
           return '<label><input type="checkbox" data-share="' + esc(e.email) + '" ' + ((draft.sharers || []).indexOf(e.email) >= 0 ? 'checked' : '') + '> ' + esc(e.name) + '</label>';
         }).join('') +
-        '<label class="f"><span>Who paid?</span><select id="payerEmail">' + rows.map(function (e) {
+        '<label class="f"><span>' + TE('who_paid') + '</span><select id="payerEmail">' + rows.map(function (e) {
           return '<option value="' + esc(e.email) + '"' + ((draft.payerEmail || B.employee.email) === e.email ? ' selected' : '') + '>' + esc(e.name) + '</option>';
         }).join('') + '</select></label>';
       box.onchange = function (ev) {
@@ -304,7 +316,7 @@
         }
         if ($('payerEmail')) draft.payerEmail = $('payerEmail').value;
       };
-    }).catch(function () { box.innerHTML = '<div class="hint">Could not load employees for sharing (admin list). You can still save without sharing.</div>'; });
+    }).catch(function () { box.innerHTML = '<div class="hint">' + TE('share_load_fail') + '</div>'; });
   }
   function bindPayMode() {
     var box = $('payModes'); if (!box) return;
@@ -323,22 +335,22 @@
     } };
     sendOrQueue('submitExpense', body).then(function (res) {
       var r = res.result || res;
-      if (r && r.ok) { toast('Saved ' + inr(r.charge || r.amount) + (r.warnings && r.warnings.length ? ' · ' + r.warnings.join(', ') : '')); go('home'); boot(); }
-      else if (res.queued) { toast('Saved offline'); go('home'); }
-      else toast(((r && r.errors) || ['Not saved']).join('\n'));
+      if (r && r.ok) { toast(T('saved_amt', { a: inr(r.charge || r.amount) }) + (r.warnings && r.warnings.length ? ' · ' + r.warnings.join(', ') : '')); go('home'); boot(); }
+      else if (res.queued) { toast(T('saved_offline')); go('home'); }
+      else toast(((r && r.errors) || [T('not_saved')]).join('\n'));
     }).catch(function (e) { toast(e.message); });
   }
 
   function fieldsHtml(isEnd) {
-    return '<label class="f"><span>Start place / தொடக்கம்</span><input id="startPlace" value="' + esc(draft.startPlace || (B.pendingTrip && B.pendingTrip.startLocation) || '') + '"' + (isEnd && B.pendingTrip ? ' readonly class="lock"' : '') + '></label>' +
-      '<label class="f"><span>End place / முடிவு</span><input id="endPlace" value="' + esc(draft.endPlace || (B.pendingTrip && B.pendingTrip.destination) || '') + '"></label>' +
-      '<label class="f"><span>Customer / site / வாடிக்கையாளர்</span><input id="customerName" value="' + esc(draft.customerName || '') + '" autocomplete="off"><div class="suggest hide" id="custSug"></div></label>' +
-      '<div class="row"><label class="f"><span>Place</span><input id="customerPlace" value="' + esc(draft.customerPlace || '') + '"></label>' +
-      '<label class="f"><span>Phone</span><input id="customerPhone" inputmode="tel" value="' + esc(draft.customerPhone || '') + '"></label></div>' +
-      '<label class="f"><span>Email</span><input id="customerEmail" inputmode="email" value="' + esc(draft.customerEmail || '') + '"></label>' +
-      (isEnd || (draft.mode !== 'Bike' && draft.mode !== 'Car') ? '<label class="f"><span>Bill amount ₹ (numbers only)</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"><div class="hint" id="amtHint"></div></label>' +
-        '<div class="lab">Bill photo (live camera) / பில் புகைப்படம்</div><div class="photo"><button class="cam" type="button" id="camBill">📷 Take photo</button><input id="fileBill" type="file" accept="image/*" capture="environment" hidden><div id="thumbBill"></div></div>' +
-        '<div class="hint">Please use the live camera. A photo picked from the gallery may be flagged if it is old (the phone often still allows the library — we cannot fully block it on iOS/Android). / நேரடி கேமராவைப் பயன்படுத்தவும்.</div>' : '') +
+    return '<label class="f"><span>' + TE('start_place') + '</span><input id="startPlace" value="' + esc(draft.startPlace || (B.pendingTrip && B.pendingTrip.startLocation) || '') + '"' + (isEnd && B.pendingTrip ? ' readonly class="lock"' : '') + '></label>' +
+      '<label class="f"><span>' + TE('end_place') + '</span><input id="endPlace" value="' + esc(draft.endPlace || (B.pendingTrip && B.pendingTrip.destination) || '') + '"></label>' +
+      '<label class="f"><span>' + TE('customer_site') + '</span><input id="customerName" value="' + esc(draft.customerName || '') + '" autocomplete="off"><div class="suggest hide" id="custSug"></div></label>' +
+      '<div class="row"><label class="f"><span>' + TE('place') + '</span><input id="customerPlace" value="' + esc(draft.customerPlace || '') + '"></label>' +
+      '<label class="f"><span>' + TE('phone') + '</span><input id="customerPhone" inputmode="tel" value="' + esc(draft.customerPhone || '') + '"></label></div>' +
+      '<label class="f"><span>' + TE('email') + '</span><input id="customerEmail" inputmode="email" value="' + esc(draft.customerEmail || '') + '"></label>' +
+      (isEnd || (draft.mode !== 'Bike' && draft.mode !== 'Car') ? '<label class="f"><span>' + TE('bill_amount') + '</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"><div class="hint" id="amtHint"></div></label>' +
+        '<div class="lab">' + TE('bill_photo') + '</div><div class="photo"><button class="cam" type="button" id="camBill">📷 ' + TE('take_photo') + '</button><input id="fileBill" type="file" accept="image/*" capture="environment" hidden><div id="thumbBill"></div></div>' +
+        '<div class="hint">' + TE('live_cam_hint') + '</div>' : '') +
       payModeHtml() + '<div class="hint" id="gpsHint"></div>';
   }
   function bindFields(root, isEnd) {
@@ -358,9 +370,9 @@
   function warnAmount() {
     var h = $('amtHint'); if (!h) return;
     var n = Number(String(draft.amount || '').replace(/,/g, ''));
-    if (draft.mode === 'Taxi' && n > (B.settings.TAXI_WARN_ABOVE || 1000)) h.innerHTML = '<span class="pill warn">Warning: above ₹' + B.settings.TAXI_WARN_ABOVE + ' (not blocked)</span>';
-    else if (draft.mode === 'Auto' && n > (B.settings.AUTO_WARN_ABOVE || 500)) h.innerHTML = '<span class="pill warn">Warning: above ₹' + B.settings.AUTO_WARN_ABOVE + ' (not blocked)</span>';
-    else h.textContent = draft.mode === 'Taxi' || draft.mode === 'Auto' ? 'Warning only, never a block.' : 'Entered as on the bill.';
+    if (draft.mode === 'Taxi' && n > (B.settings.TAXI_WARN_ABOVE || 1000)) h.innerHTML = '<span class="pill warn">' + TE('warn_above', { n: B.settings.TAXI_WARN_ABOVE }) + '</span>';
+    else if (draft.mode === 'Auto' && n > (B.settings.AUTO_WARN_ABOVE || 500)) h.innerHTML = '<span class="pill warn">' + TE('warn_above', { n: B.settings.AUTO_WARN_ABOVE }) + '</span>';
+    else h.textContent = T(draft.mode === 'Taxi' || draft.mode === 'Auto' ? 'warn_only' : 'as_on_bill');
   }
   function suggestCust(q) {
     var box = $('custSug'); if (!box) return;
@@ -382,15 +394,15 @@
   function viewStart() {
     draft.vehicle = draft.vehicle || draft.mode || 'Bike';
     draft.capturedAt = draft.capturedAt || istNow();
-    app.innerHTML = '<div class="card"><h2>Step 1 · Start ' + esc(draft.vehicle) + ' trip</h2>' +
-      '<div class="hint">Locked time: <b>' + esc(draft.capturedAt) + ' IST</b></div>' +
-      '<label class="f"><span>Opening odometer km</span><input id="openingOdo" inputmode="decimal" value="' + esc(draft.openingOdo || '') + '"></label>' +
-      '<div class="lab">Opening photo (live camera) / தொடக்க புகைப்படம்</div><div class="photo"><button class="cam" type="button" id="camOpen">📷 Opening photo</button><input id="fileOpen" type="file" accept="image/*" capture="environment" hidden><div id="thumbOpen"></div></div>' +
-      '<label class="f"><span>Start place</span><input id="startPlace" value="' + esc(draft.startPlace || '') + '"></label>' +
-      '<label class="f"><span>Destination / சேருமிடம்</span><input id="endPlace" value="' + esc(draft.endPlace || '') + '"></label>' +
-      '<div class="hint">GPS is required. If you deny Location, the trip cannot be saved. / GPS கட்டாயம்.</div>' +
-      '<button class="btn navy" id="saveStart" style="margin-top:14px">💾 Save trip (temporary) / பயணம் சேமி</button>' +
-      '<button class="btn ghost" id="back" style="margin-top:8px">Back</button></div>';
+    app.innerHTML = '<div class="card"><h2>' + TE('step1_title', { m: modeL(draft.vehicle) }) + '</h2>' +
+      '<div class="hint">' + TE('locked_time', { t: draft.capturedAt }) + '</div>' +
+      '<label class="f"><span>' + TE('opening_odo') + '</span><input id="openingOdo" inputmode="decimal" value="' + esc(draft.openingOdo || '') + '"></label>' +
+      '<div class="lab">' + TE('opening_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camOpen">📷 ' + TE('opening_photo_btn') + '</button><input id="fileOpen" type="file" accept="image/*" capture="environment" hidden><div id="thumbOpen"></div></div>' +
+      '<label class="f"><span>' + TE('start_place') + '</span><input id="startPlace" value="' + esc(draft.startPlace || '') + '"></label>' +
+      '<label class="f"><span>' + TE('destination') + '</span><input id="endPlace" value="' + esc(draft.endPlace || '') + '"></label>' +
+      '<div class="hint">' + TE('gps_required') + '</div>' +
+      '<button class="btn navy" id="saveStart" style="margin-top:14px">' + TE('save_trip_temp') + '</button>' +
+      '<button class="btn ghost" id="back" style="margin-top:8px">' + TE('back') + '</button></div>';
     $('camOpen').onclick = function () { takePhoto('open'); };
     $('fileOpen').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'open', 'file-fallback'); this.value = ''; });
     $('openingOdo').oninput = function () { draft.openingOdo = this.value; };
@@ -403,26 +415,26 @@
 
   function viewEnd() {
     var p = B.pendingTrip;
-    if (!p) { app.innerHTML = '<div class="card"><div class="banner warn">No saved trip. Start with Save trip first. / முதலில் Save trip செய்யவும்.</div><button class="btn ghost" id="back">Back</button></div>'; $('back').onclick = function () { go('home'); }; return; }
+    if (!p) { app.innerHTML = '<div class="card"><div class="banner warn">' + TE('no_saved_trip') + '</div><button class="btn ghost" id="back">' + TE('back') + '</button></div>'; $('back').onclick = function () { go('home'); }; return; }
     if (draft.startClientId) draft = {}; // v13: never reuse the Start draft (its id and time) for End
     draft.mode = p.vehicle; draft.clientId = draft.clientId || ('en-' + uuid()); draft.capturedAt = draft.capturedAt || istNow();
     draft.startPlace = p.startLocation || draft.startPlace; draft.endPlace = p.destination || draft.endPlace;
-    app.innerHTML = '<div class="banner trip"><b>🟢 Trip started at ' + esc(hhmm(p.startedAt)) + ', add closing odometer</b><small style="color:#cbd5e1">' + esc(p.vehicle) + ' · opening ' + esc(p.openingOdo) + ' km</small></div>' +
-      '<div class="card"><h2>Step 2 · End trip</h2>' +
-      '<label class="f"><span>Closing odometer km</span><input id="closingOdo" inputmode="decimal" value="' + esc(draft.closingOdo || '') + '"></label>' +
-      '<div class="lab">Closing photo (live camera)</div><div class="photo"><button class="cam" type="button" id="camClose">📷 Closing photo</button><input id="fileClose" type="file" accept="image/*" capture="environment" hidden><div id="thumbClose"></div></div>' +
+    app.innerHTML = '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(p.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(p.vehicle)) + ' · ' + TE('opening_km', { n: p.openingOdo }) + '</small></div>' +
+      '<div class="card"><h2>' + TE('step2_title') + '</h2>' +
+      '<label class="f"><span>' + TE('closing_odo') + '</span><input id="closingOdo" inputmode="decimal" value="' + esc(draft.closingOdo || '') + '"></label>' +
+      '<div class="lab">' + TE('closing_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camClose">📷 ' + TE('closing_photo_btn') + '</button><input id="fileClose" type="file" accept="image/*" capture="environment" hidden><div id="thumbClose"></div></div>' +
       fieldsHtml(true) +
-      '<button class="btn lime" id="submitTrip">Submit trip / சமர்ப்பி</button>' +
-      '<button class="btn danger" id="cancelTrip" style="margin-top:8px">Cancel trip / ரத்து</button></div>';
+      '<button class="btn lime" id="submitTrip">' + TE('submit_trip') + '</button>' +
+      '<button class="btn danger" id="cancelTrip" style="margin-top:8px">' + TE('cancel_trip') + '</button></div>';
     bindFields(app, true);
     $('closingOdo').oninput = function () { draft.closingOdo = this.value; };
     $('camClose').onclick = function () { takePhoto('close'); };
     $('fileClose').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'close', 'file-fallback'); this.value = ''; });
     $('submitTrip').onclick = submitPublic;
     $('cancelTrip').onclick = function () {
-      if (!confirm('Cancel this saved trip?')) return;
+      if (!confirm(T('cancel_trip_q'))) return;
       var lp = B.pendingTrip;
-      var done = function () { B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); toast('Trip cancelled'); go('home'); if (navigator.onLine) boot(); };
+      var done = function () { B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); toast(T('trip_cancelled')); go('home'); if (navigator.onLine) boot(); };
       if (lp && lp.local) {
         // started offline: if its startTrip has not synced yet, just drop it from the queue
         VenusDB.allQueue().then(function (rows) {
@@ -437,25 +449,25 @@
 
   function viewQueue() {
     VenusDB.allQueue().then(function (rows) {
-      app.innerHTML = '<div class="card"><h2>Offline queue / நிலுவை</h2>' +
-        '<div class="hint">' + (navigator.onLine ? 'Online — retrying automatically.' : 'Offline — items stay on this phone until you have data.') + '</div>' +
+      app.innerHTML = '<div class="card"><h2>' + TE('queue_title') + '</h2>' +
+        '<div class="hint">' + TE(navigator.onLine ? 'queue_online' : 'queue_offline') + '</div>' +
         '<div class="list">' + (rows.length ? rows.map(function (r) {
-          return '<div class="item"><div><b>' + esc(r.action) + '</b><small>' + esc(r.clientId) + (r.lastError ? ' · ' + esc(r.lastError) : '') + '</small></div>' +
-            '<span class="pill ' + (r.status === 'pending' ? 'warn' : r.status === 'error' ? 'bad' : 'ok') + '">' + esc(r.status) + '</span></div>';
-        }).join('') : '<div class="hint">Queue is empty. / நிலுவை இல்லை.</div>') + '</div>' +
-        '<button class="btn navy" id="retry" style="margin-top:12px">Retry sync now</button></div>';
-      $('retry').onclick = function () { VenusSync.run().then(function () { toast('Sync tried'); viewQueue(); }); };
+          return '<div class="item"><div><b>' + esc(I.label('act_', r.action)) + '</b><small>' + esc(r.clientId) + (r.lastError ? ' · ' + esc(r.lastError) : '') + '</small></div>' +
+            '<span class="pill ' + (r.status === 'pending' ? 'warn' : r.status === 'error' ? 'bad' : 'ok') + '">' + TE(r.status === 'pending' ? 'q_pending' : r.status === 'error' ? 'q_error' : 'q_done') + '</span></div>';
+        }).join('') : '<div class="hint">' + TE('queue_empty') + '</div>') + '</div>' +
+        '<button class="btn navy" id="retry" style="margin-top:12px">' + TE('retry_sync') + '</button></div>';
+      $('retry').onclick = function () { VenusSync.run().then(function () { toast(T('sync_tried')); viewQueue(); }); };
     });
   }
 
   function viewDay() {
     var rec = B.recent || [];
-    app.innerHTML = '<div class="card"><h2>Daily summary / தினசரி சுருக்கம்</h2>' +
-      '<div class="hint">The day closes at 00:00 IST. A midnight job builds the approval row. / நள்ளிரவில் நாள் மூடும்.</div>' +
+    app.innerHTML = '<div class="card"><h2>' + TE('day_title') + '</h2>' +
+      '<div class="hint">' + TE('day_closes') + '</div>' +
       '<div class="list">' + (rec.length ? rec.map(function (d) {
-        return '<div class="item"><div><b>' + esc(d.date) + '</b><small>' + esc(d.trips) + ' trips · ' + esc(d.km) + ' km</small></div>' +
-          '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(d.status || '') + '</span></div></div>';
-      }).join('') : '<div class="hint">No days yet.</div>') + '</div></div>' + decisionsHtml();
+        return '<div class="item"><div><b>' + esc(d.date) + '</b><small>' + TE('trips_km', { n: d.trips, k: d.km }) + '</small></div>' +
+          '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(d.status)) + '</span></div></div>';
+      }).join('') : '<div class="hint">' + TE('no_days') + '</div>') + '</div></div>' + decisionsHtml();
     bindDecisions();
   }
 
@@ -566,27 +578,27 @@
   /** v13: my login on this phone + PIN (optional for engineers). */
   function securityCardHtml() {
     var a = (B && B.auth) || {};
-    return '<div class="card"><h2>🔒 Login & PIN</h2><div class="hint">This phone stays signed in. ' +
-      (a.expiresAt ? 'It renews every time you use the app; it expires only after 60 days without use (now ' + esc(String(a.expiresAt).slice(0, 10)) + ').' : '') + '</div>' +
-      '<div class="hint">PIN: <b>' + esc(a.pin === 'SET' ? 'set' : a.pin === 'LOCKED' ? 'locked' : 'not set') + '</b>' + (a.pinRequired ? ' (required for your role)' : ' (optional)') + '</div>' +
-      '<button ' + small('navy') + ' id="secPin">' + (a.pin === 'SET' ? 'Change PIN' : 'Set PIN') + '</button> <button ' + small('ghost') + ' id="secDev">My phones</button><div id="secOut"></div></div>';
+    return '<div class="card"><h2>🔒 ' + TE('sec_title') + '</h2><div class="hint">' + TE('sec_signed') + ' ' +
+      (a.expiresAt ? TE('sec_renew', { d: String(a.expiresAt).slice(0, 10) }) : '') + '</div>' +
+      '<div class="hint">' + TE('sec_pin') + ': <b>' + TE(a.pin === 'SET' ? 'pin_state_set' : a.pin === 'LOCKED' ? 'pin_state_locked' : 'pin_state_none') + '</b> ' + TE(a.pinRequired ? 'pin_required_role' : 'pin_optional') + '</div>' +
+      '<button ' + small('navy') + ' id="secPin">' + TE(a.pin === 'SET' ? 'pin_change' : 'pin_set_btn') + '</button> <button ' + small('ghost') + ' id="secDev">' + TE('my_phones') + '</button><div id="secOut"></div></div>';
   }
   function bindSecurityCard() {
     if ($('secPin')) $('secPin').onclick = function () {
       var a = (B && B.auth) || {};
-      var first = a.pin === 'SET' ? window.VenusPinPrompt('VERIFY', 'Current PIN') : Promise.resolve({ pin: '' });
+      var first = a.pin === 'SET' ? window.VenusPinPrompt('VERIFY', T('pin_current')) : Promise.resolve({ pin: '' });
       first.then(function (cur) {
         if (!cur) return;
-        return window.VenusPinPrompt('SET', 'New PIN').then(function (nw) {
+        return window.VenusPinPrompt('SET', T('pin_new')).then(function (nw) {
           if (!nw) return;
-          return VenusAPI.post({ action: 'setPin', pin: nw.pin, currentPin: cur.pin }, { noPrompt: true }).then(function (r) { toast(r.ok ? 'PIN saved / PIN சேமிக்கப்பட்டது' : (r.errors || []).join(' ')); if (r.ok) boot(); });
+          return VenusAPI.post({ action: 'setPin', pin: nw.pin, currentPin: cur.pin }, { noPrompt: true }).then(function (r) { toast(r.ok ? T('pin_saved') : (r.errors || []).join(' ')); if (r.ok) boot(); });
         });
       });
     };
     if ($('secDev')) $('secDev').onclick = function () {
       VenusAPI.post({ action: 'myDevices' }).then(function (r) {
         $('secOut').innerHTML = '<div class="list">' + (r.rows || []).filter(function (d) { return d.session; }).map(function (d) {
-          return '<div class="item"><div><b>' + esc(d.name || d.deviceId) + (d.deviceId === r.current ? ' (this phone)' : '') + '</b><small>' + esc(d.status) + ' · last seen ' + esc(d.lastSeen) + '</small></div></div>';
+          return '<div class="item"><div><b>' + esc(d.name || d.deviceId) + (d.deviceId === r.current ? ' ' + TE('this_phone') : '') + '</b><small>' + esc(stL(d.status)) + ' · ' + TE('last_seen', { t: d.lastSeen }) + '</small></div></div>';
         }).join('') + '</div>';
       });
     };
@@ -780,16 +792,16 @@
 
   function v11HomeCards() {
     var out = '', unread = (B.notifications || []).filter(function (n) { return !n.read; });
-    if (unread.length) out += '<div class="banner info"><b>🔔 ' + unread.length + ' new message' + (unread.length > 1 ? 's' : '') + '</b> — ' + esc(unread[0].title) + ' <button ' + small('navy') + ' id="goNotes">Open</button></div>';
+    if (unread.length) out += '<div class="banner info"><b>🔔 ' + TE('new_msgs', { n: unread.length }) + '</b> — ' + esc(unread[0].title) + ' <button ' + small('navy') + ' id="goNotes">' + TE('open') + '</button></div>';
     var active = (B.backdates || []).filter(function (g) { return g.active; })[0];
-    if (active) out += '<div class="banner trip"><b>' + esc(active.kind === 'REEDIT' ? 'Re-edit' : 'Backdated entry') + ' allowed for ' + esc(active.date) + '</b><small style="color:#cbd5e1">until ' + esc(hhmm(active.expiresAt)) + ' IST · no location needed · travel only</small><div style="margin-top:10px"><button class="btn lime" id="goBackdate">Add backdated entry</button></div></div>';
+    if (active) out += '<div class="banner trip"><b>' + TE('bd_allowed', { k: T(active.kind === 'REEDIT' ? 'kind_REEDIT' : 'kind_BACKDATE'), d: active.date }) + '</b><small style="color:#cbd5e1">' + TE('bd_until', { t: hhmm(active.expiresAt) }) + '</small><div style="margin-top:10px"><button class="btn lime" id="goBackdate">' + TE('bd_add') + '</button></div></div>';
     var needJ = (B.decisions || []).filter(function (d) { return (d.status === 'PARTIAL' || d.status === 'REJECTED') && !d.justification; });
-    if (needJ.length) out += '<div class="banner bad"><b>' + esc(needJ[0].date) + ': ' + esc(needJ[0].status === 'REJECTED' ? 'rejected' : 'part approved (minus ' + inr(needJ[0].minus) + ')') + '</b><br>Reason: ' + esc(needJ[0].reason || '') + ' <button ' + small('navy') + ' id="goJustify">Add justification</button></div>';
+    if (needJ.length) out += '<div class="banner bad"><b>' + esc(needJ[0].date) + ': ' + (needJ[0].status === 'REJECTED' ? TE('day_rejected') : TE('day_partial', { a: inr(needJ[0].minus) })) + '</b><br>' + TE('reason_x', { r: needJ[0].reason || '' }) + ' <button ' + small('navy') + ' id="goJustify">' + TE('add_justification') + '</button></div>';
     out += '<div class="card"><div style="display:flex;gap:8px;flex-wrap:wrap">' +
-      '<button ' + small('ghost') + ' id="goBdReq">Request backdate / re-edit (' + (B.backdateUsed || []).length + '/' + (B.backdateLimit || 3) + ' used this month)</button>' +
-      (B.isManager ? '<button ' + small('navy') + ' id="goDash">Manager dashboard</button>' : '') +
-      (B.canReviewPlaces ? '<button ' + small('ghost') + ' id="goPlaces">Frequent places</button>' : '') +
-      (B.employee.superAdmin ? '<button ' + small('ghost') + ' id="goSuper">Super admin</button>' : '') + '</div></div>';
+      '<button ' + small('ghost') + ' id="goBdReq">' + TE('bd_request_btn', { u: (B.backdateUsed || []).length, l: B.backdateLimit || 3 }) + '</button>' +
+      (B.isManager ? '<button ' + small('navy') + ' id="goDash">' + TE('mgr_dash') + '</button>' : '') +
+      (B.canReviewPlaces ? '<button ' + small('ghost') + ' id="goPlaces">' + TE('freq_places') + '</button>' : '') +
+      (B.employee.superAdmin ? '<button ' + small('ghost') + ' id="goSuper">' + TE('super_admin') + '</button>' : '') + '</div></div>';
     return out;
   }
   function bindV11Home() {
@@ -799,10 +811,10 @@
 
   function viewNotes() {
     var rows = B.notifications || [];
-    app.innerHTML = '<div class="card"><h2>Messages / செய்திகள்</h2><div class="list">' + (rows.length ? rows.map(function (n) {
+    app.innerHTML = '<div class="card"><h2>' + TE('messages') + '</h2><div class="list">' + (rows.length ? rows.map(function (n) {
       return '<div class="item"><div><b>' + (n.read ? '' : '🔵 ') + esc(n.title) + '</b><small>' + esc(n.at) + '</small><div style="white-space:pre-wrap;font-size:13px">' + esc(n.body) + '</div></div></div>';
-    }).join('') : '<div class="hint">No messages.</div>') + '</div><button class="btn ghost" id="nRead" style="margin-top:10px">Mark all read</button></div>';
-    $('nRead').onclick = function () { VenusAPI.post({ action: 'markNotificationsRead' }).then(function () { toast('Done'); boot(); }); };
+    }).join('') : '<div class="hint">' + TE('no_messages') + '</div>') + '</div><button class="btn ghost" id="nRead" style="margin-top:10px">' + TE('mark_read') + '</button></div>';
+    $('nRead').onclick = function () { VenusAPI.post({ action: 'markNotificationsRead' }).then(function () { toast(T('done')); boot(); }); };
   }
 
   function viewBackdate() {
@@ -811,31 +823,31 @@
     var html = '';
     if (active.length) {
       var g = active[0];
-      html += '<div class="card"><h2>Backdated entry · ' + esc(g.date) + '</h2><div class="hint">Allowed until ' + esc(g.expiresAt) + ' IST. No location is recorded. Bills (lodge, food, other) can only be added by the office.</div>' +
-        '<label class="f"><span>Mode</span><select id="bdMode">' + types.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join('') + '</select></label>' +
-        '<label class="f"><span>From</span><input id="bdFrom"></label><label class="f"><span>To / site</span><input id="bdTo" list="placeList"></label>' +
-        '<div id="bdOdo"><label class="f"><span>Opening KM</span><input id="bdO" inputmode="numeric"></label><label class="f"><span>Closing KM</span><input id="bdC" inputmode="numeric"></label></div>' +
-        '<div id="bdAmt" hidden><label class="f"><span>Amount ₹</span><input id="bdA" inputmode="decimal"></label></div>' +
-        (g.kind === 'REEDIT' ? '<label class="f"><span>Actual time (HH:MM)</span><input id="bdT" placeholder="09:30"></label>' : '') +
-        '<label class="f"><span>Notes</span><input id="bdN"></label>' +
-        '<button class="btn lime" id="bdSave" style="margin-top:10px">Save backdated entry</button></div>';
+      html += '<div class="card"><h2>' + TE('bd_entry_title', { d: g.date }) + '</h2><div class="hint">' + TE('bd_entry_hint', { t: g.expiresAt }) + '</div>' +
+        '<label class="f"><span>' + TE('mode') + '</span><select id="bdMode">' + types.map(function (t) { return '<option value="' + esc(t) + '">' + esc(modeL(t)) + '</option>'; }).join('') + '</select></label>' +
+        '<label class="f"><span>' + TE('from') + '</span><input id="bdFrom"></label><label class="f"><span>' + TE('to_site') + '</span><input id="bdTo" list="placeList"></label>' +
+        '<div id="bdOdo"><label class="f"><span>' + TE('opening_km_lab') + '</span><input id="bdO" inputmode="numeric"></label><label class="f"><span>' + TE('closing_km_lab') + '</span><input id="bdC" inputmode="numeric"></label></div>' +
+        '<div id="bdAmt" hidden><label class="f"><span>' + TE('amount_rs') + '</span><input id="bdA" inputmode="decimal"></label></div>' +
+        (g.kind === 'REEDIT' ? '<label class="f"><span>' + TE('actual_time') + '</span><input id="bdT" placeholder="09:30"></label>' : '') +
+        '<label class="f"><span>' + TE('notes') + '</span><input id="bdN"></label>' +
+        '<button class="btn lime" id="bdSave" style="margin-top:10px">' + TE('bd_save') + '</button></div>';
     }
-    html += '<div class="card"><h2>Request backdate / re-edit</h2><div class="hint">Max ' + (B.backdateLimit || 3) + ' days per month (used: ' + esc((B.backdateUsed || []).join(', ') || 'none') + '). The admin opens a 1–60 minute window. Re-edit: once a month, only for 3+ missed entries or one fully skipped day.</div>' +
-      '<label class="f"><span>Date</span><input id="rqD" type="date"></label>' +
-      '<label class="f"><span>Type</span><select id="rqK"><option value="BACKDATE">Backdated entry (missed trip)</option><option value="REEDIT">Re-edit with time adjustment</option></select></label>' +
-      '<div id="rqRe" hidden><label class="f"><span>Missed entries that day</span><input id="rqM" inputmode="numeric" placeholder="3"></label>' +
-      '<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="rqS" style="width:auto;min-height:0"> Whole day skipped</label></div>' +
-      '<label class="f"><span>Reason</span><input id="rqR" placeholder="Phone off / no network ..."></label>' +
-      '<button class="btn navy" id="rqGo" style="margin-top:10px">Send request</button></div>' +
-      '<div class="card"><h2>My requests</h2><div class="list">' + ((B.backdates || []).map(function (r) {
-        return '<div class="item"><div><b>' + esc(r.date) + ' · ' + esc(r.kind) + '</b><small>' + esc(r.reason || '') + (r.note ? ' · ' + esc(r.note) : '') + '</small></div><span class="pill ' + (r.active ? 'ok' : r.status === 'DENIED' ? 'bad' : 'neutral') + '">' + esc(r.active ? 'OPEN NOW' : r.status) + '</span></div>';
-      }).join('') || '<div class="hint">None.</div>') + '</div></div>' +
+    html += '<div class="card"><h2>' + TE('bd_req_title') + '</h2><div class="hint">' + TE('bd_req_hint', { l: B.backdateLimit || 3, u: (B.backdateUsed || []).join(', ') || T('none') }) + '</div>' +
+      '<label class="f"><span>' + TE('date') + '</span><input id="rqD" type="date"></label>' +
+      '<label class="f"><span>' + TE('type') + '</span><select id="rqK"><option value="BACKDATE">' + TE('rq_backdate') + '</option><option value="REEDIT">' + TE('rq_reedit') + '</option></select></label>' +
+      '<div id="rqRe" hidden><label class="f"><span>' + TE('missed_entries') + '</span><input id="rqM" inputmode="numeric" placeholder="3"></label>' +
+      '<label class="f" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="rqS" style="width:auto;min-height:0"> ' + TE('whole_day') + '</label></div>' +
+      '<label class="f"><span>' + TE('reason') + '</span><input id="rqR" placeholder="' + TE('reason_ph') + '"></label>' +
+      '<button class="btn navy" id="rqGo" style="margin-top:10px">' + TE('send_request') + '</button></div>' +
+      '<div class="card"><h2>' + TE('my_requests') + '</h2><div class="list">' + ((B.backdates || []).map(function (r) {
+        return '<div class="item"><div><b>' + esc(r.date) + ' · ' + TE(r.kind === 'REEDIT' ? 'kind_REEDIT' : 'kind_BACKDATE') + '</b><small>' + esc(r.reason || '') + (r.note ? ' · ' + esc(r.note) : '') + '</small></div><span class="pill ' + (r.active ? 'ok' : r.status === 'DENIED' ? 'bad' : 'neutral') + '">' + esc(r.active ? T('open_now') : stL(r.status)) + '</span></div>';
+      }).join('') || '<div class="hint">' + TE('none_dot') + '</div>') + '</div></div>' +
       '<datalist id="placeList">' + (B.places || []).map(function (p) { return '<option value="' + esc(p.name) + '">'; }).join('') + '</datalist>';
     app.innerHTML = html;
     $('rqK').onchange = function () { $('rqRe').hidden = this.value !== 'REEDIT'; };
     $('rqGo').onclick = function () {
       VenusAPI.post({ action: 'requestBackdate', date: $('rqD').value, kind: $('rqK').value, reason: $('rqR').value, missedCount: $('rqM').value, skippedDay: $('rqS').checked })
-        .then(function (r) { toast(r.ok ? 'Request sent to the office' : (r.errors || []).join('\n')); if (r.ok) boot(); });
+        .then(function (r) { toast(r.ok ? T('req_sent') : (r.errors || []).join('\n')); if (r.ok) boot(); });
     };
     if (active.length) {
       var paint = function () { var m = $('bdMode').value, bike = m === 'Bike' || m === 'Car'; $('bdOdo').hidden = !bike; $('bdAmt').hidden = bike; };
@@ -843,7 +855,7 @@
       $('bdSave').onclick = function () {
         var body = { action: 'submitBackdated', clientId: uuid(), entry: { date: active[0].date, mode: $('bdMode').value, from: $('bdFrom').value, to: $('bdTo').value,
           openingOdo: $('bdO').value, closingOdo: $('bdC').value, amount: $('bdA').value, notes: $('bdN').value, adjustedTime: $('bdT') ? $('bdT').value : '' } };
-        VenusAPI.post(body).then(function (r) { toast(r.ok ? 'Saved ' + inr(r.charge) + ' for ' + r.date : (r.errors || []).join('\n')); if (r.ok) boot(); });
+        VenusAPI.post(body).then(function (r) { toast(r.ok ? T('saved_for', { a: inr(r.charge), d: r.date }) : (r.errors || []).join('\n')); if (r.ok) boot(); });
       };
     }
   }
@@ -851,19 +863,19 @@
   function decisionsHtml() {
     var ds = B.decisions || [];
     if (!ds.length) return '';
-    return '<div class="card"><h2>Approvals of my days</h2><div class="list">' + ds.map(function (d) {
+    return '<div class="card"><h2>' + TE('my_day_approvals') + '</h2><div class="list">' + ds.map(function (d) {
       var canJ = (d.status === 'PARTIAL' || d.status === 'REJECTED') && !d.justification;
-      return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><b>' + esc(d.date) + ' · ' + inr(d.total) + '</b><span class="pill ' + (/APPROVED/.test(d.status) ? 'ok' : /REJECT|PARTIAL/.test(d.status) ? 'bad' : 'warn') + '">' + esc(d.status) + '</span></div>' +
-        (d.reason ? '<small>Reason: ' + esc(d.reason) + (d.approvedAmount !== '' && d.approvedAmount != null ? ' · approved ' + inr(Number(d.approvedAmount)) + ' · minus ' + inr(Number(d.minus) || 0) : '') + '</small>' : '') +
-        (d.justification ? '<small>My justification: ' + esc(d.justification) + '</small>' : '') +
-        (canJ ? '<label class="f"><span>Justification (e.g. festival season, no bus)</span><input data-j="' + esc(d.id) + '"></label><button ' + small('navy') + ' data-js="' + esc(d.id) + '">Send justification</button>' : '') + '</div>';
+      return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><b>' + esc(d.date) + ' · ' + inr(d.total) + '</b><span class="pill ' + (/APPROVED/.test(d.status) ? 'ok' : /REJECT|PARTIAL/.test(d.status) ? 'bad' : 'warn') + '">' + esc(stL(d.status)) + '</span></div>' +
+        (d.reason ? '<small>' + TE('reason_x', { r: d.reason }) + (d.approvedAmount !== '' && d.approvedAmount != null ? ' · ' + TE('approved_minus', { a: inr(Number(d.approvedAmount)), m: inr(Number(d.minus) || 0) }) : '') + '</small>' : '') +
+        (d.justification ? '<small>' + TE('my_justification', { j: d.justification }) + '</small>' : '') +
+        (canJ ? '<label class="f"><span>' + TE('justification_lab') + '</span><input data-j="' + esc(d.id) + '"></label><button ' + small('navy') + ' data-js="' + esc(d.id) + '">' + TE('send_justification') + '</button>' : '') + '</div>';
     }).join('') + '</div></div>';
   }
   function bindDecisions() {
     Array.prototype.forEach.call(document.querySelectorAll('[data-js]'), function (b) {
       b.onclick = function () {
         var id = b.getAttribute('data-js'), inp = document.querySelector('[data-j="' + id + '"]');
-        VenusAPI.post({ action: 'justifyDay', submissionId: id, text: inp ? inp.value : '' }).then(function (r) { toast(r.ok ? 'Sent to your manager' : (r.errors || []).join(' ')); if (r.ok) boot(); });
+        VenusAPI.post({ action: 'justifyDay', submissionId: id, text: inp ? inp.value : '' }).then(function (r) { toast(r.ok ? T('sent_manager') : (r.errors || []).join(' ')); if (r.ok) boot(); });
       };
     });
   }
@@ -1072,14 +1084,14 @@
       VenusCamera.take(function (dataUrl, metrics, source) {
         ingestDataUrl(dataUrl, kind, { exifTime: '', fileTime: istNow(), photoSource: source, clarity: metrics });
       }, function () {
-        toast('Live camera unavailable — using the phone camera capture (gallery cannot be fully blocked). This will be flagged.');
+        toast(T('cam_unavailable'));
         fallbackFile(kind);
       });
     } else fallbackFile(kind);
   }
   function fallbackFile(kind) {
     var id = kind === 'open' ? 'fileOpen' : kind === 'close' ? 'fileClose' : 'fileBill';
-    var el = $(id); if (el) el.click(); else toast('Camera not available');
+    var el = $(id); if (el) el.click(); else toast(T('cam_none'));
   }
   function ingestFile(file, kind, source) {
     var reader = new FileReader();
@@ -1088,7 +1100,7 @@
       var meta = { exifTime: '', fileTime: file.lastModified ? new Date(file.lastModified + 330 * 60000).toISOString().slice(0, 19).replace('T', ' ') : istNow(), photoSource: source || (window.VenusCamera && VenusCamera.flagFallback()) || 'file-fallback' };
       if (window.VenusCamera) {
         VenusCamera.metricsFromDataUrl(url, function (m) {
-          if (!m.ok && !m.skipped) { toast('Photo unclear (' + m.reasons.join(', ') + '), retake / புகைப்படம் தெளிவாக இல்லை, மீண்டும் எடுக்கவும்.'); return; }
+          if (!m.ok && !m.skipped) { toast(T('photo_unclear', { r: clarityL(m.reasons) })); return; }
           meta.clarity = m;
           ingestDataUrl(url, kind, meta);
         });
@@ -1119,7 +1131,7 @@
             maybeOcr(slot, kind);
           }
           else if (res.queued) { draft[slot].queued = true; draft[slot].uploading = false; }
-          else { draft[slot].uploading = false; toast('Photo upload failed'); }
+          else { draft[slot].uploading = false; toast(T('photo_upload_fail')); }
           renderThumbs();
         });
     };
@@ -1129,7 +1141,7 @@
     function one(id, photo) {
       var el = $(id); if (!el) return;
       el.innerHTML = photo && (photo.thumb || photo.url) ? '<div class="thumb" style="background-image:url(\'' + (photo.thumb || '') + '\')"></div>' +
-        (photo.check && photo.check !== 'OK' && !/UPLOAD TIME/.test(photo.check) ? '<span class="pill bad">' + esc(photo.check) + '</span>' : photo.check === 'OK' || (photo.check && /UPLOAD TIME/.test(photo.check)) ? '<span class="pill neutral">⏱ ' + esc(hhmm(photo.captureTime) || '') + '</span>' : '') : '';
+        (photo.check && photo.check !== 'OK' && !/UPLOAD TIME/.test(photo.check) ? '<span class="pill bad">' + esc(flagL(photo.check)) + '</span>' : photo.check === 'OK' || (photo.check && /UPLOAD TIME/.test(photo.check)) ? '<span class="pill neutral">⏱ ' + esc(hhmm(photo.captureTime) || '') + '</span>' : '') : '';
     }
     one('thumbOpen', draft.openingPhoto); one('thumbClose', draft.closingPhoto); one('thumbBill', draft.billPhoto);
   }
@@ -1142,29 +1154,29 @@
     VenusAPI.post({ action: 'ocrPhoto', fileId: photo.id, typed: typed }).then(function (r) {
       if (!r || !r.compare) return;
       photo.ocr = r.compare;
-      if (r.flag === 'OCR_MISMATCH') toast('OCR reading ' + r.compare.ocr + ' does not match the typed ' + r.compare.typed + ' — please check (OCR is not perfect).');
+      if (r.flag === 'OCR_MISMATCH') toast(T('ocr_mismatch', { o: r.compare.ocr, t: r.compare.typed }));
       renderThumbs();
     }).catch(function () {});
   }
 
   function getGps() {
     return new Promise(function (ok, bad) {
-      if (!navigator.geolocation) { bad(new Error('GPS not available / GPS இல்லை')); return; }
+      if (!navigator.geolocation) { bad(new Error(T('gps_none'))); return; }
       navigator.geolocation.getCurrentPosition(function (p) {
         ok({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy), time: istNow() });
       }, function (e) {
         bad(new Error(e && e.code === 1
-          ? 'Location permission is required. Allow Location for this site and try again. / இருப்பிட அனுமதி கட்டாயம்.'
-          : 'Could not get GPS. Turn on Location and try again. / GPS கிடைக்கவில்லை.'));
+          ? T('gps_denied')
+          : T('gps_fail')));
       }, { enableHighAccuracy: true, timeout: 25000, maximumAge: 15000 });
     });
   }
 
   function sendOrQueue(action, body) {
     body.action = action;
-    if (!navigator.onLine) return VenusSync.enqueue(action, body).then(function (q) { toast('Saved offline — will sync when online / ஆஃப்லைனில் சேமிக்கப்பட்டது'); return q; });
+    if (!navigator.onLine) return VenusSync.enqueue(action, body).then(function (q) { toast(T('saved_offline')); return q; });
     return VenusAPI.post(body).catch(function (e) {
-      return VenusSync.enqueue(action, body).then(function (q) { toast('Network error — queued / பிணையம் இல்லை, வரிசையில்'); return q; });
+      return VenusSync.enqueue(action, body).then(function (q) { toast(T('net_queued')); return q; });
     });
   }
 
@@ -1173,13 +1185,13 @@
     draft.startPlace = ($('startPlace') && $('startPlace').value) || draft.startPlace;
     draft.endPlace = ($('endPlace') && $('endPlace').value) || draft.endPlace;
     var needsOdo = !draft.skipOdo && (draft.vehicle === 'Bike' || draft.vehicle === 'Car' || draft.mode === 'Bike' || draft.mode === 'Car');
-    if (needsOdo && !draft.openingOdo) { toast('Opening odometer required'); return; }
-    if (needsOdo && !(draft.openingPhoto && (draft.openingPhoto.url || draft.openingPhoto.dataUrl))) { toast('Opening photo required'); return; }
-    if (needsOdo && !draft.endPlace) { toast('Destination / site required'); return; }
-    var btn = $('saveStart'); btn.disabled = true; btn.textContent = '📍 Getting GPS…';
+    if (needsOdo && !draft.openingOdo) { toast(T('need_opening_odo')); return; }
+    if (needsOdo && !(draft.openingPhoto && (draft.openingPhoto.url || draft.openingPhoto.dataUrl))) { toast(T('need_opening_photo')); return; }
+    if (needsOdo && !draft.endPlace) { toast(T('need_destination')); return; }
+    var btn = $('saveStart'); btn.disabled = true; btn.textContent = T('getting_gps_btn');
     var body = null;
     getGps().then(function (g) {
-      draft.startGps = g; btn.textContent = 'Saving…';
+      draft.startGps = g; btn.textContent = T('saving');
       // v13: Start and End are separate actions with separate client ids (the server keys idempotency by email+action+id).
       draft.startClientId = draft.startClientId || ('st-' + uuid());
       body = { action: 'startTrip', clientId: draft.startClientId, trip: {
@@ -1188,9 +1200,9 @@
       } };
       return sendOrQueue('startTrip', body);
     }).then(function (res) {
-      btn.disabled = false; btn.textContent = '💾 Save trip (temporary) / பயணம் சேமி';
+      btn.disabled = false; btn.textContent = T('save_trip_temp');
       var r = res.result || res;
-      if (r && r.ok && r.trip) { B.pendingTrip = r.trip; draft = {}; toast('Trip saved. Reopen to add closing. / பயணம் சேமிக்கப்பட்டது'); go('home'); }
+      if (r && r.ok && r.trip) { B.pendingTrip = r.trip; draft = {}; toast(T('trip_saved_reopen')); go('home'); }
       else if (res.queued) {
         // v13: keep the started trip on the phone so End works offline; reconciled with the server after sync.
         var lt = { local: true, clientId: body.clientId, vehicle: body.trip.vehicle, openingOdo: body.trip.openingOdo, startLocation: body.trip.startPlace,
@@ -1198,10 +1210,10 @@
           openingPhotoThumb: body.trip.thumb || '' };
         B.pendingTrip = lt; draft = {};
         VenusDB.set('localTrip', lt).then(function () { VenusDB.get('boot').then(function (cb) { if (cb) { cb.pendingTrip = lt; VenusDB.set('boot', cb); } }); });
-        toast('Start saved offline — you can end the trip offline too / ஆஃப்லைனில் சேமிக்கப்பட்டது'); go('home');
+        toast(T('start_saved_offline')); go('home');
       }
-      else toast(((r && r.errors) || ['Not saved']).join(' '));
-    }).catch(function (e) { btn.disabled = false; btn.textContent = '💾 Save trip (temporary) / பயணம் சேமி'; toast(e.message); });
+      else toast(((r && r.errors) || [T('not_saved')]).join(' '));
+    }).catch(function (e) { btn.disabled = false; btn.textContent = T('save_trip_temp'); toast(e.message); });
   }
 
   function photoRef(p) { return p ? { url: p.url, id: p.id, captureTime: p.captureTime, check: p.check, dataUrl: p.url ? undefined : p.dataUrl } : null; }
@@ -1220,21 +1232,21 @@
       trip.openingOdo = pt.openingOdo; trip.startPlace = trip.startPlace || pt.startLocation; trip.endPlace = trip.endPlace || pt.destination;
       trip.startClientId = pt.clientId;
     }
-    var btn = $('submitTrip'); if (btn) { btn.disabled = true; btn.textContent = '📍 Getting GPS…'; }
+    var btn = $('submitTrip'); if (btn) { btn.disabled = true; btn.textContent = T('getting_gps_btn'); }
     getGps().then(function (g) {
       trip.endGps = g; trip.startGps = draft.startGps || (B.pendingTrip && B.pendingTrip.startGps) || g;
-      if (btn) btn.textContent = 'Saving…';
+      if (btn) btn.textContent = T('saving');
       return maybeSaveCustomer().then(function () { return sendOrQueue('submitTrip', { action: 'submitTrip', clientId: trip.clientId, trip: trip }); });
     }).then(function (res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Submit trip / சமர்ப்பி'; }
+      if (btn) { btn.disabled = false; btn.textContent = T('submit_trip'); }
       var r = res.result || res;
       if (r && r.ok) {
         B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); B.todayTripCount = r.todayTripCount || (B.todayTripCount || 0) + 1;
-        toast('Saved ' + inr(r.charge) + (r.flags && r.flags.length ? ' · ' + r.flags.join(', ') : ''));
+        toast(T('saved_amt', { a: inr(r.charge) }) + (r.flags && r.flags.length ? ' · ' + r.flags.map(flagL).join(', ') : ''));
         go('home'); boot();
-      } else if (res.queued) { toast('Saved offline'); B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); go('home'); }
-      else toast(((r && r.errors) || ['Not saved']).join('\n'));
-    }).catch(function (e) { if (btn) { btn.disabled = false; btn.textContent = 'Submit trip / சமர்ப்பி'; } toast(e.message); });
+      } else if (res.queued) { toast(T('saved_offline')); B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); go('home'); }
+      else toast(((r && r.errors) || [T('not_saved')]).join('\n'));
+    }).catch(function (e) { if (btn) { btn.disabled = false; btn.textContent = T('submit_trip'); } toast(e.message); });
   }
 
   function maybeSaveCustomer() {
@@ -1243,7 +1255,7 @@
       .then(function (res) {
         var r = res.result || res;
         if (r && r.duplicate && r.customer) {
-          if (confirm('A similar customer already exists: ' + r.customer.name + ' (' + (r.matches[0].reasons || []).join(', ') + '). Use the existing record? / ஏற்கனவே உள்ள வாடிக்கையாளரைப் பயன்படுத்தவா?')) {
+          if (confirm(T('similar_customer', { n: r.customer.name, r: (r.matches[0].reasons || []).join(', ') }))) {
             draft.customerId = r.customer.id; draft.customerName = r.customer.name;
           } else {
             return VenusAPI.post({ action: 'saveCustomer', forceNew: true, customer: { name: draft.customerName, place: draft.customerPlace, phone: draft.customerPhone, email: draft.customerEmail } })
@@ -1254,30 +1266,49 @@
   }
 
   // ======================= v12: languages, splash/welcome, status, profile photo, forced update =======================
-  var I = window.VenusI18n || { t: function (k) { return k; }, nudge: function () { return ''; }, get: function () { return 'en'; }, set: function () {},
-    info: function () { return { dir: 'ltr', quality: 'reviewed' }; }, select: function () { return ''; } };
+  var I = window.VenusI18n || { t: function (k) { return k; }, nudge: function () { return ''; }, get: function () { return 'ta'; }, set: function () {},
+    info: function () { return { machine: false }; }, select: function () { return ''; }, has: function () { return false; },
+    label: function (p, v) { return String(v == null ? '' : v); }, flag: function (f) { return String(f || ''); }, unsynced: function () { return false; }, markSynced: function () {} };
+  /** v15: every engineer-facing string goes through T (key + params) in the chosen language (Tamil = default). */
+  function T(k, p) { return I.t(k, p); }
+  function TE(k, p) { return esc(I.t(k, p)); }
+  function modeL(m) { return I.label('mode_', m); }
+  function pmL(m) { return I.label('pm_', m); }
+  function stL(s) { return s ? I.label('stat_', s) : ''; }
+  function flagL(f) { return I.flag(f); }
+  function clarityL(list) { return (list || []).map(function (x) { return T({ blurry: 'cl_blurry', 'too dark': 'cl_dark', 'too bright': 'cl_bright' }[x] || x); }).join(', '); }
   var PHOTO_MAX_PX = 1280, PHOTO_JPEG_Q = 0.7;
   var QCOUNT = 0, QTODAY = 0, PROFILE = '', UPDATE = null;
   var SHELL_FILES = ['./', './index.html', './styles.css', './config.js', './api.js', './db.js', './sync.js', './camera.js', './i18n.js', './app.js', './icons/logo.svg'];
-  function T(k) { return I.t(k); }
-  /** Engineer strings: English keeps the original bilingual text; other languages use the dictionary (English fallback). */
-  function L(k, original) { return I.get() === 'en' ? original : I.t(k); }
-  function langDir() { return (I.info() || {}).dir || 'ltr'; }
-  function langNote() {
-    var q = (I.info() || {}).quality;
-    if (!q || q === 'reviewed') return '';
-    return '<div class="hint">⚠ Machine-drafted translation' + (q === 'partial' ? ' (partial — some text stays in English)' : '') + '. Admin screens and reports stay in English. Please tell the office about mistakes.</div>';
+  function langDir() { return 'ltr'; }
+  /** v15: the machine-drafted note shows for Telugu and Hindi only. */
+  function langNote() { return (I.info() || {}).machine ? '<div class="hint">' + TE('machine_note') + '</div>' : ''; }
+  /** v15: language picker card (welcome, home, login, Google check, PIN screens). */
+  function langCard(id, card) {
+    var inner = '<label class="f w-lang" style="margin-top:14px"><span>🌐 ' + TE('language') + '</span>' + I.select(id) + '</label>' + langNote();
+    return card ? '<div class="card">' + inner + '</div>' : inner;
+  }
+  function bindLang(id, rerender) {
+    var el = $(id); if (!el) return;
+    el.onchange = function () {
+      I.set(this.value);
+      document.documentElement.lang = I.get();
+      applyNavLabels();
+      if (window.VenusAPI && VenusAPI.syncLanguage) VenusAPI.syncLanguage(I.get()).then(function (ok) { if (ok) toast(T('lang_saved')); }).catch(function () {});
+      if (rerender) rerender();
+    };
   }
   function applyNavLabels() {
-    var map = { home: ['🏠', 'nav_today', 'Today'], trip: ['➕', 'nav_trip', 'Trip'], queue: ['📤', 'nav_queue', 'Queue'], day: ['📊', 'nav_summary', 'Summary'] };
+    var map = { home: ['🏠', 'nav_today'], trip: ['➕', 'nav_trip'], queue: ['📤', 'nav_queue'], day: ['📊', 'nav_summary'] };
     Array.prototype.forEach.call(document.querySelectorAll('.nav button[data-go]'), function (b) {
       var m = map[b.getAttribute('data-go')]; if (!m) return;
-      b.innerHTML = '<span>' + m[0] + '</span>' + esc(L(m[1], m[2]));
+      b.innerHTML = '<span>' + m[0] + '</span>' + TE(m[1]);
     });
+    var tg = document.querySelector('header p, .top p'); if (tg) tg.textContent = T('app_tagline');
   }
   function prettyDate(iso) {
     try {
-      var code = I.get(), loc = code === 'en' || code === 'tanglish' ? 'en-IN' : code + '-IN';
+      var code = I.get(), loc = code === 'te' ? 'te-IN' : code === 'hi' ? 'hi-IN' : 'en-IN'; // Tamil (Tanglish) uses English dates
       return new Date(String(iso).slice(0, 10) + 'T12:00:00').toLocaleDateString(loc, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     } catch (e) { return String(iso || ''); }
   }
@@ -1300,7 +1331,7 @@
   function nudgeKey(st) { return st === 'submitted' ? 'nudge_submitted' : st === 'in-trip' ? 'nudge_trip' : st === 'queued' ? 'nudge_offline' : 'nudge_pending'; }
   function statusCardHtml() {
     var st = todayState(), ts = (B && B.todayStatus) || {};
-    var lab = { submitted: T('st_submitted'), pending: T('st_pending'), 'in-trip': T('st_trip'), queued: T('st_queued') }[st];
+    var lab = T({ submitted: 'st_submitted', pending: 'st_pending', 'in-trip': 'st_trip', queued: 'st_queued' }[st] || 'st_pending');
     var cls = st === 'submitted' ? 'ok' : st === 'pending' ? 'bad' : 'warn';
     return '<div class="card status-card ' + cls + '" id="statusCard"><div class="sc-row">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 48) +
       '<div style="flex:1" dir="' + langDir() + '"><div class="hint">' + esc(T('status_title')) + ' · ' + esc(prettyDate(B.today)) + '</div><b class="sc-state">' + esc(lab) + '</b>' +
@@ -1308,17 +1339,16 @@
       '<div class="sc-nudge">' + esc(I.nudge(st)) + '</div></div>';
   }
   function viewWelcome() {
-    var st = todayState(), code = I.get();
+    var st = todayState();
     app.innerHTML = '<div class="welcome">' +
-      '<button class="av-btn w-avatar" id="wAv" title="Profile photo">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 104) + '<span class="w-cam">📷</span></button>' +
+      '<button class="av-btn w-avatar" id="wAv" title="' + TE('profile_photo') + '">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 104) + '<span class="w-cam">📷</span></button>' +
       '<div dir="' + langDir() + '"><div class="w-hello">' + esc(T('hello')) + ',</div><h2 class="w-name">' + esc(B.employee.name) + '</h2>' +
       '<div class="w-date">' + esc(prettyDate(B.today)) + '</div></div>' +
       '<div class="w-nudge ' + st + '">' + esc(I.nudge(st)) + '</div>' +
-      (code !== 'en' && code !== 'tanglish' && I.has && I.has(nudgeKey(st)) ? '<div class="hint" dir="' + langDir() + '" style="margin-top:6px">' + esc(T(nudgeKey(st))) + '</div>' : '') +
       '<button class="btn lime" id="wStart" style="margin-top:22px">' + esc(T('start')) + ' →</button>' +
-      '<label class="f w-lang"><span>🌐 ' + esc(T('language')) + '</span>' + I.select('wLang') + '</label>' + langNote() + '</div>';
+      langCard('wLang') + '</div>';
     $('wStart').onclick = function () { go('home'); };
-    $('wLang').onchange = function () { I.set(this.value); render(); };
+    bindLang('wLang', render);
     $('wAv').onclick = profilePhotoSheet;
   }
   function hideSplash() { var s = $('splash'); if (s && !s.classList.contains('gone')) { s.classList.add('gone'); setTimeout(function () { if (s.parentNode) s.parentNode.removeChild(s); }, 450); } }
@@ -1347,10 +1377,10 @@
   function profilePhotoSheet() {
     var d = document.createElement('div'); d.className = 'sheet';
     d.innerHTML = '<div class="sheet-card"><h2>' + esc(T('profile_photo')) + '</h2>' +
-      '<div class="hint">Saved on this phone. A small copy (128 px) is backed up to the company Drive in the background so the office can see it.</div>' +
+      '<div class="hint">' + TE('profile_hint') + '</div>' +
       '<div class="row" style="margin-top:12px"><label class="btn navy">📷 ' + esc(T('camera')) + '<input type="file" accept="image/*" capture="user" id="ppCam" hidden></label>' +
       '<label class="btn ghost">🖼 ' + esc(T('gallery')) + '<input type="file" accept="image/*" id="ppGal" hidden></label></div>' +
-      '<button class="btn ghost" id="ppClose" style="margin-top:8px">Close</button></div>';
+      '<button class="btn ghost" id="ppClose" style="margin-top:8px">' + TE('close') + '</button></div>';
     document.body.appendChild(d);
     function done() { if (d.parentNode) d.parentNode.removeChild(d); }
     d.querySelector('#ppClose').onclick = done;
@@ -1377,7 +1407,7 @@
         render(); toast('✓ ' + T('profile_photo'));
         VenusSync.enqueue('uploadProfileThumb', { dataUrl: thumb, clientId: 'pt-' + uuid() }).catch(function () {}); // background; never blocks
       });
-    }).catch(function () { toast('Could not read that photo'); });
+    }).catch(function () { toast(T('photo_read_fail')); });
   }
 
   // ---------- forced update: never skippable, but never blocks offline / unsynced / mid-trip ----------
@@ -1469,6 +1499,13 @@
 
   // v14: capture #att=... (back from the Google check) before the hash is replaced, so it never stays in the URL/history
   var ATT_HASH = (/^#att=([A-Za-z0-9_.=-]+)$/.exec(location.hash || '') || [])[1] || '';
+  // v15: first paint in the chosen language (default Tamil)
+  try {
+    document.documentElement.lang = I.get();
+    var stt = document.querySelector('.splash-title'); if (stt) stt.textContent = T('travelling_report');
+    var tg0 = document.querySelector('header p'); if (tg0) tg0.textContent = T('app_tagline');
+    if (!app.firstElementChild || /muted/.test(app.firstElementChild.className)) app.innerHTML = '<div class="card muted">' + TE('loading') + '</div>';
+  } catch (e) {}
   route = 'welcome'; // v12: welcome screen after the splash on every open
   try { history.replaceState(null, '', location.pathname + location.search + '#welcome'); } catch (e) {}
   requestPersistentStorage();

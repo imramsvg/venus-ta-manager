@@ -1,6 +1,7 @@
 /* Live in-app camera (getUserMedia). File-picker with capture=environment is only a fallback and is flagged. */
 (function (w) {
   var overlay, video, stream, lastSource = 'live-camera';
+  function tr(k, p) { return w.VenusI18n ? w.VenusI18n.t(k, p) : k; } // v15: chosen language
 
   function laplacianVariance(data, w, h) {
     var gray = new Float32Array(w * h), i, x, y, s = 0, s2 = 0, n = 0;
@@ -59,9 +60,9 @@
       overlay = document.createElement('div');
       overlay.className = 'cam-overlay';
       overlay.innerHTML = '<video playsinline autoplay muted></video><div class="cam-bar">' +
-        '<button type="button" class="btn ghost" data-act="cancel">Cancel</button>' +
-        '<button type="button" class="btn lime" data-act="shot">Capture / எடு</button></div>' +
-        '<div class="cam-msg hint">Hold steady, fill the odometer or bill, then Capture. / நேராக பிடித்து புகைப்படம் எடுக்கவும்.</div>';
+        '<button type="button" class="btn ghost" data-act="cancel">' + tr('cancel') + '</button>' +
+        '<button type="button" class="btn lime" data-act="shot">' + tr('cam_capture') + '</button></div>' +
+        '<div class="cam-msg hint">' + tr('cam_hint') + '</div>';
       document.body.appendChild(overlay);
       video = overlay.querySelector('video');
       video.srcObject = s;
@@ -79,7 +80,7 @@
             if (!m.ok) {
               var msg = overlay.querySelector('.cam-msg');
               msg.className = 'cam-msg err';
-              msg.textContent = 'Photo unclear (' + m.reasons.join(', ') + '), retake / புகைப்படம் தெளிவாக இல்லை, மீண்டும் எடுக்கவும்.';
+              msg.textContent = tr('photo_unclear', { r: m.reasons.map(function (x) { return tr({ blurry: 'cl_blurry', 'too dark': 'cl_dark', 'too bright': 'cl_bright' }[x] || x); }).join(', ') });
               return;
             }
             closeCam();

@@ -23,6 +23,8 @@
   function idb(k, v) { if (!w.VenusDB) return Promise.resolve(null); return (arguments.length > 1 ? w.VenusDB.set(k, v) : w.VenusDB.get(k)).catch(function () { return null; }); }
 
   /** Old v12 local device id: sent once at exchange so a super admin's existing soft binding carries over. */
+  function tr(k, p) { return w.VenusI18n ? w.VenusI18n.t(k, p) : k; }
+  function curLang() { return w.VenusI18n ? w.VenusI18n.get() : 'ta'; }
   function legacyDeviceId() { try { return localStorage.getItem('venusDeviceId') || ''; } catch (e) { return ''; } }
   function deviceName() {
     var ua = navigator.userAgent || '';
@@ -32,13 +34,13 @@
   }
   function parse(text) {
     try { return JSON.parse(text); }
-    catch (e) { throw new Error('Server did not return JSON. If you see a Google sign-in page, the web-app access may not be “Anyone, even anonymous” yet.'); }
+    catch (e) { throw new Error(tr('srv_not_json')); }
   }
   function raw(body) {
     return fetch(w.VENUS_API, {
       method: 'POST', credentials: 'omit', redirect: 'follow',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(Object.assign({ lang: curLang() }, body)) // v15: server messages come back in this language
     }).then(function (r) { return r.text(); }).then(parse);
   }
   function saveSession(s) {
@@ -111,7 +113,7 @@
         clearPending();
         if (inv === LEGACY) { LEGACY = null; lsSet(LS_LEGACY, null); idb('auth', null); }
         if (inv === INVITE) INVITE = null;
-        return res || { ok: false, errors: ['Login failed'] };
+        return res || { ok: false, errors: [tr('login_failed')] };
       })
       .finally(function () { exchanging = null; });
     return exchanging;
@@ -148,7 +150,7 @@
       var body = mode === 'SET' ? { action: 'setPin', pin: ans.pin } : { action: 'verifyPin', pin: ans.pin };
       return post(body, { noPrompt: true }).then(function (r) {
         if (r && r.ok) return true;
-        return pinFlow(r && r.needPin === 'LOCKED' ? 'LOCKED' : mode, (r && r.errors && r.errors[0]) || 'Try again');
+        return pinFlow(r && r.needPin === 'LOCKED' ? 'LOCKED' : mode, (r && r.errors && r.errors[0]) || tr('try_again'));
       });
     });
   }
@@ -180,9 +182,18 @@
       });
     });
   }
+  /** v15: save the language on the account (Employees 'language' column) so a new phone and the daily reminder use it.
+   *  Without a login (or offline) the choice stays marked "unsynced" on this phone and is sent after the next login. */
+  function syncLanguage(code) {
+    if (!(S && S.dt) || !navigator.onLine) return Promise.resolve(false);
+    return post({ action: 'setLanguage', lang: code }, { noPrompt: true }).then(function (r) {
+      if (r && r.ok && w.VenusI18n && w.VenusI18n.get() === code) w.VenusI18n.markSynced();
+      return !!(r && r.ok);
+    }).catch(function () { return false; });
+  }
   /** Kept for old call sites: everything is POST now (no token in any URL). */
   function get(action, extra) { return post(Object.assign({ action: action }, extra || {})); }
 
   w.VenusAPI = { init: init, setInvite: setInvite, hasLogin: hasLogin, session: session, email: email, ensureSession: ensureSession,
-    exchange: exchange, post: post, get: get, pinFlow: pinFlow, forget: forget, setAtt: setAtt, hasAtt: hasAtt, googleUrl: googleUrl, reverify: reverify };
+    exchange: exchange, post: post, get: get, pinFlow: pinFlow, forget: forget, setAtt: setAtt, hasAtt: hasAtt, googleUrl: googleUrl, reverify: reverify, syncLanguage: syncLanguage };
 })(window);

@@ -1,6 +1,6 @@
 window.__BOOT = {
   ok: true, now: '2026-12-05 18:10:00', today: '2026-12-05', via: 'personal-link',
-  employee: { name: 'Ramachandran', email: 'iamramachandransvg@gmail.com', role: 'technical_head', designation: 'Technical Head', admin: true },
+  employee: { name: 'Ramachandran', email: 'iamramachandransvg@gmail.com', role: 'technical_head', designation: 'Technical Head', admin: false, superAdmin: true, accounts: false, teamSize: 0 },
   settings: { BIKE_RATE_PER_KM: 5, CAR_RATE_PER_KM: 10, TAXI_WARN_ABOVE: 1000, AUTO_WARN_ABOVE: 500, MAX_TRIPS: 10, CLOCK_SKEW_MINUTES: 15, LATE_SYNC_HOURS: 12, LATE_APPROVAL_HOURS: 12, EMAIL_MODE: 'DRY_RUN', PHOTO_MAX_HOURS: 2, GMAP_KM_TOLERANCE_PCT: 25, GMAP_KM_MIN_ABS: 5 },
   rates: { Bike: 5, Car: 10 }, modes: ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight'],
   customers: [{ id: 'CU-1', name: 'Akola Dal Mill', place: 'Akola', phone: '9443300001', email: '' }, { id: 'CU-2', name: 'Jalna Factory', place: 'Jalna', phone: '', email: '' }],

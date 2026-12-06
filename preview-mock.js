@@ -37,10 +37,19 @@
       if (a === 'adminApprovals') return Promise.resolve({ ok: true, rows: [{ id: 'DAY-1', name: 'Ramachandran', date: '2026-12-05', total: 1630, status: 'PENDING' }] });
       if (a === 'adminLateList') return Promise.resolve({ ok: true, rows: [{ name: 'Ramachandran', email: 'iamramachandransvg@gmail.com', date: '2026-12-04', expiresAt: '2026-12-05 10:00:00', status: 'USED' }] });
       if (a === 'adminMonthReport' || a === 'adminWorkbook') return Promise.resolve({ ok: true, xlsxUrl: '#', emailMode: 'DRY_RUN' });
+      if (a === 'teamList') return Promise.resolve({ ok: true, engineers: [{ name: 'Preview Engineer', email: 'preview@example.com', employeeId: 'VE-01', status: 'ACTIVE' }] });
+      if (a === 'dayBreakdown') return Promise.resolve({ ok: true, self: !b.targetEmail, engineer: { name: 'Preview Engineer', email: 'preview@example.com', employeeId: 'VE-01' }, date: b.date, dayStatus: 'PENDING', dayStatusGroup: 'pending',
+        totals: { spend: 714, companyPaid: 300, claimable: 414, own: 414, lines: 3 },
+        lines: [
+          { kind: 'travel', mode: 'Bike', from: 'Madurai', to: 'Dindigul', time: '09:05', customer: 'Sri Rice Mill', amount: 264, claim: 264, status: 'PENDING', statusGroup: 'pending', payer: { code: 'own' }, payerText: 'Own money (claimable)', title: 'Madurai → Dindigul (Bike)', bills: [],
+            odo: { start: '12480', end: '12546', km: 66, gmapKm: '64.2', kmCheck: 'OK', flags: '', openPhoto: '#', closePhoto: '#' } },
+          { kind: 'expense', mode: 'Petrol', category: 'fuel', time: '11:00', amount: 300, claim: 0, status: 'PENDING', statusGroup: 'pending', payer: { code: 'card' }, payerText: 'Company card', title: 'Petrol (Fuel)', bills: ['#'] },
+          { kind: 'travel', mode: 'Taxi', from: 'Dindigul', to: 'Palani', time: '13:10', amount: 150, claim: 150, status: 'PENDING', statusGroup: 'pending', payer: { code: 'none' }, payerText: 'Not recorded', title: 'Dindigul → Palani (Taxi)', bills: [] }
+        ] });
       return Promise.resolve({ ok: true });
     }
   };
-  var dest = { home: '#home', 'home-pending': '#home', trip: '#trip', start: '#start', end: '#end', queue: '#queue', day: '#day', admin: '#admin', login: '#home' }[preview] || '#home';
+  var dest = { home: '#home', 'home-pending': '#home', trip: '#trip', start: '#start', end: '#end', queue: '#queue', day: '#day', admin: '#sadmin', sadmin_set: '#sadmin/set', brk: '#brk/2026-12-05', login: '#home' }[preview] || '#home';
   if (location.hash !== dest) history.replaceState(null, '', location.pathname + location.search + dest);
   setTimeout(function () {
     if (preview === 'trip') {
@@ -48,7 +57,7 @@
       if (chips[2]) chips[2].click();
     }
     if (preview === 'admin') {
-      setTimeout(function () { var b = document.getElementById('aEmp'); if (b) b.click(); }, 200);
+      setTimeout(function () { var b = document.querySelector('[data-adm="emp"]'); if (b) b.click(); }, 200);
     }
   }, 300);
 })();

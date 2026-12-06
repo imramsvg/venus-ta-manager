@@ -171,3 +171,48 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none}
 .brk-line.info-only{opacity:.8;border:1px dashed #cbd5e1}
 @media print{header.app,.nav,.toast,.no-print,.adm-back,#brkPrint,.banner{display:none!important}.card{box-shadow:none;border:1px solid #ddd;break-inside:avoid}.adm-head{background:#fff;color:#000;box-shadow:none}.adm-head h2{color:#000}body{background:#fff}}
 @media (prefers-color-scheme: dark){.adm-item{background:#1e293b}.adm-item small{color:#94a3b8}.adm-item:active,.adm-item.pressed{background:#365314}}
+
+/* v17: compact route cards, copy button, PDF link */
+.route-card h2{margin-bottom:6px}
+.route-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.route-row:last-of-type{border-bottom:0}
+.route-info{min-width:0}.route-title{display:block;font-size:14px;overflow-wrap:anywhere}
+.route-km{display:block;color:var(--mut);font-size:12.5px}
+.route-copy{width:auto;flex:none;min-height:34px;padding:6px 10px;font-size:12px}
+.route-copy.pressed{background:var(--lime);color:var(--navy)}
+.route-total{margin-top:8px;font-size:13px;font-weight:700}
+.route-mini{margin:4px 0 10px;padding:10px 12px;background:#f8fafc;box-shadow:none;border:1px solid var(--line)}
+.route-mini h2{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.3px}
+#brkPdfLink{text-decoration:none;display:flex;align-items:center;justify-content:center;margin-bottom:8px;overflow-wrap:anywhere}
+@media (prefers-color-scheme: dark){.route-mini{background:rgba(255,255,255,.04)}}
+
+/* v17: My Reports (SVG charts), overnight switch, PDF pickers */
+.ongoing-row{display:flex;align-items:center;gap:10px;font-weight:700}
+.ongoing-row input{width:22px;height:22px;min-height:0;flex:none}
+.rep-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+.rep-nav .btn{width:auto;flex:none;padding:8px 12px;min-height:40px}
+.rep-nav b{text-align:center;flex:1;font-size:14px}
+.rep-periods{margin-top:8px}
+.rep-card .rep-kpi{margin-top:6px}
+.rep-donut{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.rep-donut svg{width:150px;height:150px;flex:none}
+.rep-center{font-size:11px;font-weight:800;fill:currentColor}
+.rep-legend{flex:1;min-width:150px}
+.rep-leg{display:flex;align-items:center;gap:8px;font-size:13px;padding:3px 0}
+.rep-leg i{width:12px;height:12px;border-radius:3px;flex:none}
+.rep-leg span{flex:1}
+.rep-leg small{color:#64748b;width:44px;text-align:right}
+.rep-bars{width:100%;height:auto;max-height:160px}
+.rep-lab{font-size:9px;fill:#64748b}
+.rep-stack{display:flex;height:16px;border-radius:8px;overflow:hidden;background:#e2e8f0;margin:6px 0}
+.rep-stack span{display:block;height:100%}
+.rep-day{margin-top:12px}
+.rep-dayh{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:4px;font-size:13px}
+.rep-item{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.rep-item small{display:block;color:#64748b}
+.rep-amt{text-align:right;flex:none}
+.rep-amt small{display:block}
+.brk-pdfpick{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.brk-pdfpick .f{flex:1;min-width:140px;margin:0}
+.nav button{min-width:0;padding-left:2px;padding-right:2px}
+@media print{#repPdf,.rep-nav,#repPeriods,.brk-pdfpick{display:none!important}}

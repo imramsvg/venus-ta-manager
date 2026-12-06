@@ -166,14 +166,30 @@
     if ($('pinGo')) $('pinGo').onclick = function () { VenusAPI.pinFlow(mode).then(function (ok) { if (ok) boot(); }); };
   }
 
+  /** v17 client-side route guard (the server still decides): '' = allowed, else the English refusal text. Accounts keeps #dash (isManager is true for Accounts). */
+  function routeDenied(rt, boot) {
+    var parts = String(rt || '').split('/'), key = parts[0], e = (boot && boot.employee) || {};
+    var team = !!(boot && boot.isManager) || !!e.superAdmin;
+    if (key === 'dash') return team ? '' : 'Admin only.';
+    if (key === 'places') return boot && boot.canReviewPlaces ? '' : 'Super Admin only.';
+    if (key === 'super') return e.superAdmin ? '' : 'Super Admin only.';
+    if (key === 'brk' && parts[2]) {
+      var other = ''; try { other = decodeURIComponent(parts[2]); } catch (x) { other = parts[2]; }
+      if (other && other.toLowerCase() !== String(e.email || '').toLowerCase()) return team ? '' : 'Admin only.';
+    }
+    return '';
+  }
+
   function render() {
     if (!B && route !== 'login') { /* still booting */ return; }
     var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin, sadmin: viewAdmin,
-      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper, welcome: viewWelcome, brk: viewBreakdown };
+      notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper, welcome: viewWelcome, brk: viewBreakdown, reports: viewReports };
     app.onclick = null;
     var key = route.split('/')[0];
     $('nav').hidden = key === 'welcome';
     applyNavLabels();
+    var denied = routeDenied(route, B); // v17: role guard on the phone first - no admin header, no API call
+    if (denied) { app.innerHTML = '<div class="card" id="routeDenied">' + esc(denied) + '</div>'; if (B) B._admBase = ''; Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) { b.classList.remove('on'); }); return; }
     if (SHELL_TITLES[key]) admShell(key); // v16: dashboard / places / company-booked open as a page with a back button
     (map[key] || viewHome)();
     var navKey = key === 'start' || key === 'end' ? 'trip' : (SHELL_TITLES[key] && B && B._admBase) ? B._admBase : (key === 'brk' && !route.split('/')[2]) ? 'day' : key;
@@ -188,7 +204,7 @@
       (B._offline ? '<div class="banner warn">' + TE('offline_banner') + '</div>' : '') +
       statusCardHtml() +
       (late ? '<div class="banner info">' + TE('late_banner', { d: late.date, t: hhmm(late.expiresAt) || late.expiresAt }) + '</div>' : '') +
-      (pend ? '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(pend.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(pend.vehicle)) + ' · ' + TE('opening_km', { n: pend.openingOdo }) + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small><div style="margin-top:10px"><button class="btn lime" id="goEnd">' + TE('end_trip') + '</button></div></div>' : '') +
+      (pend ? '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(pend.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(pend.vehicle)) + ' · ' + TE('opening_km', { n: pend.openingOdo }) + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small>' + tripOngoingHtml(pend) + '<div style="margin-top:10px"><button class="btn lime" id="goEnd">' + TE('end_trip') + '</button></div></div>' : '') +
       '<div class="card welcome-ish"><div style="display:flex;align-items:center;gap:12px">' +
       '<button class="av-btn" id="homeAv" title="' + TE('profile_photo') + '">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 44) + '</button>' +
       '<div><b>' + esc(B.employee.name) + '</b><div class="hint">' + esc(B.employee.designation || B.employee.role) + ' · ' + esc(B.employee.email) + '</div></div></div>' +
@@ -208,6 +224,7 @@
     var ge = $('goEnd'); if (ge) ge.onclick = function () { go('end'); };
     if ($('homeAv')) $('homeAv').onclick = profilePhotoSheet;
     bindLang('hLang', render);
+    bindTripOngoing();
     bindV11Home();
     bindSecurityCard();
   }
@@ -272,7 +289,6 @@
   function expenseHtml() {
     var evOpts = (B.evRates || []).map(function (r) { return '<option value="' + esc(r.location) + '"' + (draft.evLocation === r.location ? ' selected' : '') + '>' + esc(r.location) + ' · ₹' + esc(r.rate) + TE('per_unit') + '</option>'; }).join('');
     var stOpts = (B.states || []).map(function (s) { return '<option' + (draft.daState === s ? ' selected' : '') + '>' + esc(s) + '</option>'; }).join('');
-    var people = ((B._adminEmployees) || (B.colleagues) || []).concat([B.employee]).filter(function (e, i, a) { return e && a.findIndex(function (x) { return x.email === e.email; }) === i; });
     return payModeHtml() +
       (draft.mode === 'EV Charging' ? '<label class="f"><span>' + TE('charging_location') + '</span><select id="evLocation"><option value="">' + TE('select') + '</option>' + evOpts + '</select></label>' +
         '<label class="f"><span>' + TE('units') + '</span><input id="evUnits" inputmode="decimal" value="' + esc(draft.evUnits || '') + '"></label><div class="hint" id="evHint"></div>' :
@@ -303,22 +319,24 @@
   function renderShare() {
     var box = $('shareBox'); if (!box) return;
     if (!draft.sharedOn) { box.innerHTML = ''; return; }
-    VenusAPI.post({ action: 'adminEmployees' }).then(function (r) {
-      var rows = (r && r.employees) || [];
-      B.colleagues = rows;
+    // v17: only employee id + display name of the people this person may pick (no e-mail / phone / role), from the non-admin shareCandidates action
+    VenusAPI.post({ action: 'shareCandidates' }).then(function (r) {
+      if (!r || !r.ok) throw new Error('share');
+      var rows = r.people || [], me = r.me || { id: '', name: B.employee.name };
+      B.colleagues = rows; B._shareMe = me;
       box.innerHTML = '<div class="hint">' + TE('share_hint') + '</div>' +
         rows.map(function (e) {
-          return '<label><input type="checkbox" data-share="' + esc(e.email) + '" ' + ((draft.sharers || []).indexOf(e.email) >= 0 ? 'checked' : '') + '> ' + esc(e.name) + '</label>';
+          return '<label><input type="checkbox" data-share="' + esc(e.id) + '" ' + ((draft.sharers || []).indexOf(e.id) >= 0 ? 'checked' : '') + '> ' + esc(e.name) + '</label>';
         }).join('') +
-        '<label class="f"><span>' + TE('who_paid') + '</span><select id="payerEmail">' + rows.map(function (e) {
-          return '<option value="' + esc(e.email) + '"' + ((draft.payerEmail || B.employee.email) === e.email ? ' selected' : '') + '>' + esc(e.name) + '</option>';
+        '<label class="f"><span>' + TE('who_paid') + '</span><select id="payerId"><option value="' + esc(me.id) + '">' + esc(T('share_me', { n: me.name })) + '</option>' + rows.map(function (e) {
+          return '<option value="' + esc(e.id) + '"' + (draft.payerId === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>';
         }).join('') + '</select></label>';
       box.onchange = function (ev) {
         var t = ev.target;
         if (t && t.getAttribute('data-share')) {
           draft.sharers = Array.prototype.map.call(box.querySelectorAll('[data-share]:checked'), function (c) { return c.getAttribute('data-share'); });
         }
-        if ($('payerEmail')) draft.payerEmail = $('payerEmail').value;
+        if ($('payerId')) draft.payerId = $('payerId').value;
       };
     }).catch(function () { box.innerHTML = '<div class="hint">' + TE('share_load_fail') + '</div>'; });
   }
@@ -334,8 +352,8 @@
     var body = { action: 'submitExpense', clientId: draft.clientId || uuid(), expense: {
       type: draft.mode, amount: draft.amount, payMode: draft.payMode || 'Own money', notes: draft.notes, capturedAt: draft.capturedAt || istNow(),
       evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState, date: (draft.attachYesterday && B.lateApproval) ? B.lateApproval.date : '',
-      sharers: (draft.sharedOn && draft.sharers) ? (B.colleagues || []).filter(function (e) { return draft.sharers.indexOf(e.email) >= 0; }) : [],
-      payerEmail: draft.payerEmail
+      sharerIds: (draft.sharedOn && draft.sharers) ? draft.sharers.slice() : [],
+      payerId: draft.sharedOn ? (draft.payerId || '') : ''
     } };
     sendOrQueue('submitExpense', body).then(function (res) {
       var r = res.result || res;
@@ -405,6 +423,7 @@
       '<label class="f"><span>' + TE('start_place') + '</span><input id="startPlace" value="' + esc(draft.startPlace || '') + '"></label>' +
       '<label class="f"><span>' + TE('destination') + '</span><input id="endPlace" value="' + esc(draft.endPlace || '') + '"></label>' +
       '<div class="hint">' + TE('gps_required') + '</div>' +
+      '<label class="f ongoing-row"><input type="checkbox" id="ongoingNew"' + (draft.ongoing ? ' checked' : '') + '><span>🌙 ' + TE('ongoing_label') + '</span></label><div class="hint">' + TE('ongoing_hint') + '</div>' +
       '<button class="btn navy" id="saveStart" style="margin-top:14px">' + TE('save_trip_temp') + '</button>' +
       '<button class="btn ghost" id="back" style="margin-top:8px">' + TE('back') + '</button></div>';
     $('camOpen').onclick = function () { takePhoto('open'); };
@@ -412,6 +431,7 @@
     $('openingOdo').oninput = function () { draft.openingOdo = this.value; };
     $('startPlace').oninput = function () { draft.startPlace = this.value; };
     $('endPlace').oninput = function () { draft.endPlace = this.value; };
+    $('ongoingNew').onchange = function () { draft.ongoing = this.checked; };
     $('back').onclick = function () { go('trip'); };
     $('saveStart').onclick = saveStart;
     renderThumbs();
@@ -423,7 +443,7 @@
     if (draft.startClientId) draft = {}; // v13: never reuse the Start draft (its id and time) for End
     draft.mode = p.vehicle; draft.clientId = draft.clientId || ('en-' + uuid()); draft.capturedAt = draft.capturedAt || istNow();
     draft.startPlace = p.startLocation || draft.startPlace; draft.endPlace = p.destination || draft.endPlace;
-    app.innerHTML = '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(p.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(p.vehicle)) + ' · ' + TE('opening_km', { n: p.openingOdo }) + '</small></div>' +
+    app.innerHTML = '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(p.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(p.vehicle)) + ' · ' + TE('opening_km', { n: p.openingOdo }) + '</small>' + tripOngoingHtml(p) + '</div>' +
       '<div class="card"><h2>' + TE('step2_title') + '</h2>' +
       '<label class="f"><span>' + TE('closing_odo') + '</span><input id="closingOdo" inputmode="decimal" value="' + esc(draft.closingOdo || '') + '"></label>' +
       '<div class="lab">' + TE('closing_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camClose">📷 ' + TE('closing_photo_btn') + '</button><input id="fileClose" type="file" accept="image/*" capture="environment" hidden><div id="thumbClose"></div></div>' +
@@ -470,10 +490,146 @@
       '<div class="hint">' + TE('day_closes') + '</div>' +
       '<div class="list">' + (rec.length ? rec.map(function (d) {
         return '<div class="item"><div><b>' + esc(d.date) + '</b><small>' + TE('trips_km', { n: d.trips, k: d.km }) + '</small></div>' +
-          '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(d.status)) + '</span><br><button type="button" class="btn ghost brk-btn" data-brk="' + esc(d.date) + '">🧾 ' + TE('brk_open') + '</button></div></div>';
+          '<div style="text-align:right"><b>' + inr(d.total) + '</b><br><span class="pill ' + (d.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(d.status)) + '</span><br><button type="button" class="btn ghost brk-btn" data-brk="' + esc(d.date) + '">🧾 ' + TE('brk_open') + '</button></div></div>' +
+          routeCardsHtml(d.routes, I.get(), d.routeKm, true);
       }).join('') : '<div class="hint">' + TE('no_days') + '</div>') + '</div></div>' + decisionsHtml();
     Array.prototype.forEach.call(app.querySelectorAll('[data-brk]'), function (b) { b.onclick = function () { pressed(b); go('brk/' + b.getAttribute('data-brk')); }; });
+    bindRouteCopy(app, I.get());
     bindDecisions();
+  }
+
+
+  // ======================= v17: overnight / ongoing trips =======================
+  /** The 'overnight / ongoing' mark on the open trip: a switch the engineer sets (here, or on the Start screen). */
+  function tripOngoingHtml(p) {
+    if (!p) return '';
+    return (p.carriedFrom ? '<div class="hint" style="color:#cbd5e1;margin-top:6px">🌙 ' + TE('carried_banner', { d: String(p.carriedFrom).split('|')[1] || '' }) + '</div>' : '') +
+      '<label class="ongoing-row" style="margin-top:8px"><input type="checkbox" id="ongoingTrip"' + (p.ongoing ? ' checked' : '') + '><span>🌙 ' + TE('ongoing_label') + '</span></label>' +
+      '<div class="hint" style="color:#cbd5e1">' + TE('ongoing_hint') + '</div>';
+  }
+  function bindTripOngoing() {
+    var cb = $('ongoingTrip'); if (!cb) return;
+    cb.onchange = function () {
+      var on = cb.checked;
+      VenusAPI.post({ action: 'setTripOngoing', on: on }).then(function (r) {
+        if (r && r.ok) { if (r.trip) B.pendingTrip = r.trip; toast(T(on ? 'ongoing_on' : 'ongoing_off')); }
+        else { cb.checked = !on; toast(((r && r.errors) || [T('not_saved')]).join(' ')); }
+      }).catch(function (e) { cb.checked = !on; toast(e.message); });
+    };
+  }
+  /** Client-side midnight check (the server trigger runs at 00:00 IST; this covers a phone that was open or off): roll over, else send the last-known location. */
+  function tripKeepAlive() {
+    if (!B || B._offline || !B.pendingTrip || !navigator.onLine) return;
+    var p = B.pendingTrip, d = String(p.date || p.startedAt || '').slice(0, 10);
+    if (d && d < istNow().slice(0, 10)) {
+      VenusAPI.post({ action: 'tripRollover' }).then(function (r) { if (r && r.ok && (r.closed || []).length) boot(); }).catch(function () {});
+      return;
+    }
+    if (!navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      VenusAPI.post({ action: 'tripPing', gps: { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: Math.round(pos.coords.accuracy), time: istNow() } }).catch(function () {});
+    }, function () {}, { enableHighAccuracy: false, timeout: 15000, maximumAge: 120000 });
+  }
+
+  // ======================= v17: My Reports (own entries only; charts are plain SVG, no CDN) =======================
+  var REP_COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#475569'];
+  var RP = { period: 'month', anchor: '' };
+  function repShare(v, total) { return total > 0 ? Math.round(v / total * 1000) / 10 : 0; }
+  /** Donut: items [{key,label,spend}] -> inline SVG + legend. */
+  function donutSvg(items, code) {
+    var total = items.reduce(function (s, x) { return s + x.spend; }, 0);
+    if (!(total > 0)) return '';
+    var R = 40, C = 2 * Math.PI * R, off = 0, segs = '', legend = '';
+    items.forEach(function (x, i) {
+      var len = x.spend / total * C, col = REP_COLORS[i % REP_COLORS.length];
+      segs += '<circle class="rep-seg" r="' + R + '" cx="60" cy="60" fill="none" stroke="' + col + '" stroke-width="22" stroke-dasharray="' + len.toFixed(2) + ' ' + (C - len).toFixed(2) + '" stroke-dashoffset="' + (-off).toFixed(2) + '" transform="rotate(-90 60 60)"><title>' + esc(x.label) + ' ' + inr(x.spend) + '</title></circle>';
+      off += len;
+      legend += '<div class="rep-leg"><i style="background:' + col + '"></i><span>' + esc(x.label) + '</span><b>' + inr(x.spend) + '</b><small>' + repShare(x.spend, total) + '%</small></div>';
+    });
+    return '<div class="rep-donut"><svg viewBox="0 0 120 120" role="img" aria-label="' + esc(I.t('rep_by_type', null, code)) + '"><g>' + segs + '</g><text x="60" y="64" text-anchor="middle" class="rep-center">' + inr(total) + '</text></svg><div class="rep-legend">' + legend + '</div></div>';
+  }
+  /** Bars: [{key,spend,claim}] per day (week/month) or month (year). */
+  function barsSvg(bars, period, code) {
+    if (!bars.length) return '';
+    var max = bars.reduce(function (m, b) { return Math.max(m, b.spend); }, 0) || 1, W = 320, H = 110, pad = 18, n = bars.length, gap = 3, bw = Math.max(4, Math.min(34, (W - 8) / n - gap)), out = '';
+    bars.forEach(function (b, i) {
+      var h = Math.max(2, Math.round((b.spend / max) * (H - pad - 14))), x = 4 + i * (bw + gap), y = H - pad - h, lab = String(b.key).slice(-2);
+      out += '<rect class="rep-bar" x="' + x + '" y="' + y + '" width="' + bw + '" height="' + h + '" rx="2" fill="#2563eb"><title>' + esc(b.key) + ' ' + inr(b.spend) + '</title></rect>' +
+        (n <= 16 || i % 5 === 0 ? '<text x="' + (x + bw / 2) + '" y="' + (H - 4) + '" text-anchor="middle" class="rep-lab">' + esc(lab) + '</text>' : '');
+    });
+    return '<svg class="rep-bars" viewBox="0 0 ' + Math.max(W, 8 + n * (bw + gap)) + ' ' + H + '" role="img" aria-label="' + esc(I.t(period === 'year' ? 'rep_by_month' : 'rep_by_day', null, code)) + '">' + out + '</svg>';
+  }
+  function stackBar(parts) {
+    var total = parts.reduce(function (s, x) { return s + x.v; }, 0);
+    if (!(total > 0)) return '';
+    return '<div class="rep-stack">' + parts.map(function (x) { return x.v > 0 ? '<span style="width:' + repShare(x.v, total) + '%;background:' + x.c + '" title="' + esc(x.l) + ' ' + inr(x.v) + '"></span>' : ''; }).join('') + '</div>' +
+      '<div class="rep-legend">' + parts.map(function (x) { return '<div class="rep-leg"><i style="background:' + x.c + '"></i><span>' + esc(x.l) + '</span><b>' + inr(x.v) + '</b></div>'; }).join('') + '</div>';
+  }
+  function reportHtml(r, code, offlineAt) {
+    var t = function (k, p) { return esc(I.t(k, p || null, code)); }, tot = r.totals || {}, items = r.items || [];
+    var types = (r.byType || []).map(function (x) { return { key: x.key, label: lab('mode_', x.key, code), spend: x.spend }; });
+    var pay = (r.byPay || []).map(function (x) { return { v: x.spend, l: payerLabel({ code: x.key }, code), c: REP_COLORS[['own', 'cash', 'card', 'booked', 'shared', 'none'].indexOf(x.key) % REP_COLORS.length] }; });
+    var st = r.byStatus || {};
+    var days = [], byDate = {};
+    items.forEach(function (x) { if (!byDate[x.date]) { byDate[x.date] = { date: x.date, rows: [], sum: 0 }; days.push(byDate[x.date]); } byDate[x.date].rows.push(x); if (!x.infoOnly) byDate[x.date].sum += x.amount; });
+    var pill = function (g) { return g === 'approved' ? 'ok' : g === 'rejected' ? 'bad' : 'warn'; };
+    return (offlineAt ? '<div class="banner warn">' + t('rep_offline', { t: offlineAt }) + '</div>' : '') +
+      '<div class="card rep-card" id="repCard"><div class="kpi rep-kpi"><div><b>' + inr(tot.spend) + '</b><span class="hint">' + t('rep_spend') + '</span></div><div><b>' + inr(tot.claimable) + '</b><span class="hint">' + t('rep_claim') + '</span></div></div>' +
+      '<div class="kpi rep-kpi"><div><b>' + inr(tot.companyPaid) + '</b><span class="hint">' + t('rep_company') + '</span></div><div><b>' + inr(tot.own) + '</b><span class="hint">' + t('rep_own') + '</span></div>' +
+      '<div><b>' + (tot.kmKnown ? esc(I.t('route_km', { n: tot.km }, code)) : '—') + '</b><span class="hint">' + t('rep_km_total') + '</span></div></div></div>' +
+      (types.length ? '<div class="card"><h3>' + t('rep_by_type') + '</h3>' + donutSvg(types, code) + '</div>' : '') +
+      ((r.bars || []).length ? '<div class="card"><h3>' + t(r.period === 'year' ? 'rep_by_month' : 'rep_by_day') + '</h3>' + barsSvg(r.bars, r.period, code) + '</div>' : '') +
+      (pay.length ? '<div class="card"><h3>' + t('rep_by_paid') + '</h3>' + stackBar(pay) + '</div>' : '') +
+      (tot.lines ? '<div class="card"><h3>' + t('rep_by_status') + '</h3>' + stackBar([{ v: st.approved || 0, l: I.t('rep_st_approved', null, code), c: '#16a34a' }, { v: st.partial || 0, l: I.t('rep_st_partial', null, code), c: '#f59e0b' }, { v: st.pending || 0, l: I.t('rep_st_pending', null, code), c: '#2563eb' }, { v: st.rejected || 0, l: I.t('rep_st_rejected', null, code), c: '#dc2626' }]) + '</div>' : '') +
+      '<div class="card"><h3>' + t('rep_list') + ' · ' + t('rep_items', { n: items.length }) + '</h3>' + (r.truncated ? '<div class="hint">' + t('rep_truncated', { n: items.length }) + '</div>' : '') +
+      (days.length ? days.map(function (d) {
+        return '<div class="rep-day"><div class="rep-dayh"><b>' + esc(d.date) + '</b><span>' + inr(d.sum) + '</span></div>' + d.rows.map(function (x) {
+          return '<div class="rep-item"><div><b>' + esc(brkTitle(x, code)) + '</b><small>' + (x.time ? esc(x.time) + ' · ' : '') + esc(payerLabel({ code: x.payerCode, name: x.payerName }, code)) + '</small></div>' +
+            '<div class="rep-amt"><b>' + inr(x.amount) + '</b><small>' + t('rep_claim') + ' ' + inr(x.claim) + '</small><span class="pill ' + pill(x.statusGroup) + '">' + esc(lab('stat_', x.status, code)) + '</span></div></div>';
+        }).join('') + '</div>';
+      }).join('') : '<div class="hint">' + t('rep_none') + '</div>') + '</div>';
+  }
+  function repCacheKey(period, anchor) { return 'venusRep:' + (B && B.employee ? B.employee.email : '') + ':' + period + ':' + anchor; }
+  function viewReports() {
+    var code = I.get(), t = function (k, p) { return esc(I.t(k, p || null, code)); };
+    RP.anchor = RP.anchor || B.today;
+    app.innerHTML = '<div class="card no-print"><h2>📈 ' + t('rep_title') + '</h2><div class="hint">' + t('rep_hint') + '</div>' +
+      '<div class="chips rep-periods" id="repPeriods">' + ['week', 'month', 'year'].map(function (p) { return '<button class="chip' + (RP.period === p ? ' on' : '') + '" type="button" data-p="' + p + '">' + t('rep_' + { week: 'week', month: 'month', year: 'year' }[p]) + '</button>'; }).join('') + '</div>' +
+      '<div class="rep-nav"><button class="btn ghost" type="button" id="repPrev">' + t('rep_prev') + '</button><b id="repLabel"></b><button class="btn ghost" type="button" id="repNext">' + t('rep_next') + '</button></div></div>' +
+      '<div id="repOut"><div class="hint">' + t('brk_loading') + '</div></div>' +
+      '<div class="card no-print"><button type="button" class="btn lime" id="repPdf">📄 ' + t('rep_pdf') + '</button><div id="repPdfOut"></div></div>';
+    var cur = null;
+    function show(r, offlineAt) {
+      cur = r; $('repLabel').textContent = r.label; $('repNext').disabled = !r.hasNext;
+      $('repOut').innerHTML = reportHtml(r, code, offlineAt);
+      bindRouteCopy($('repOut'), code);
+    }
+    function load() {
+      var period = RP.period, anchor = RP.anchor, key = repCacheKey(period, anchor);
+      $('repOut').innerHTML = '<div class="hint">' + t('brk_loading') + '</div>';
+      var fromCache = function () {
+        var c = null; try { c = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) {}
+        if (c && c.r) show(c.r, c.at); else $('repOut').innerHTML = '<div class="banner warn">' + t('rep_offline_none') + '</div>';
+      };
+      if (!navigator.onLine) { fromCache(); return; }
+      VenusAPI.post({ action: 'myReport', period: period, anchor: anchor }).then(function (r) {
+        if (!r || !r.ok) { fromCache(); return; }
+        try { localStorage.setItem(key, JSON.stringify({ at: istNow(), r: r })); } catch (e) {}
+        show(r, '');
+      }).catch(fromCache);
+    }
+    $('repPeriods').onclick = function (e) { var b = e.target.closest('[data-p]'); if (!b) return; pressed(b); RP.period = b.getAttribute('data-p'); RP.anchor = B.today; viewReports(); };
+    $('repPrev').onclick = function () { if (cur) { RP.anchor = cur.prev; load(); } };
+    $('repNext').onclick = function () { if (cur && cur.hasNext) { RP.anchor = cur.next; load(); } };
+    $('repPdf').onclick = function () {
+      var b = $('repPdf'); pressed(b); b.disabled = true; toast(I.t('brk_pdf_making', null, code));
+      VenusAPI.post({ action: 'myReportPdf', period: RP.period, anchor: RP.anchor, lang: code }).then(function (p) {
+        b.disabled = false;
+        if (!p || !p.ok) { toast(((p && p.errors) || ['PDF failed']).join(' ')); return; }
+        savePdf(p, $('repPdfOut'), code); toast(I.t('brk_pdf_ready', null, code));
+      }).catch(function (e) { b.disabled = false; toast(e.message); });
+    };
+    load();
   }
 
   // ======================= v16: per-engineer DAILY BREAKDOWN =======================
@@ -491,6 +647,50 @@
     return lab('mode_', x.mode, code) + (where ? ' · ' + where : '') + ' (' + I.t(CAT_KEYS[x.category] || CAT_KEYS.extra, code) + ')';
   }
   var CAT_KEYS = { stay: 'cat_stay', food: 'cat_food', allowance: 'cat_allowance', ev: 'cat_ev', fuel: 'cat_fuel', extra: 'cat_extra' };
+  // ---- v17: compact route cards ("From → To (Mode)" + distance) and copy-for-WhatsApp ----
+  function kmText(km, code) { return km === null || km === undefined || km === '' ? '—' : I.t('route_km', { n: Math.round(Number(km) * 10) / 10 }, code); }
+  function routeCopyText(x, code) {
+    var title = brkTitle(x, code);
+    return x.km === null || x.km === undefined || x.km === '' ? title : title + ', ' + (Math.round(Number(x.km) * 10) / 10) + ' km';
+  }
+  function routeCardsHtml(routes, code, dist, compact) {
+    routes = routes || []; if (!routes.length) return '';
+    var t = function (k, p) { return esc(I.t(k, p || null, code)); };
+    return '<div class="card route-card' + (compact ? ' route-mini' : '') + '"><h2>' + t('route_title') + '</h2>' + routes.map(function (x) {
+      return '<div class="route-row"><div class="route-info"><b class="route-title">' + esc(brkTitle(x, code)) + '</b><small class="route-km">' + esc(kmText(x.km, code)) + (x.time ? ' · ' + esc(x.time) : '') + '</small></div>' +
+        '<button type="button" class="btn ghost route-copy no-print" data-copy="' + esc(routeCopyText(x, code)) + '" aria-label="' + t('route_copy') + '">📋 ' + t('route_copy') + '</button></div>';
+    }).join('') + (dist ? '<div class="route-total">' + (dist.known ? t('route_total_km', { n: Math.round(dist.km * 10) / 10 }) : '—') + (dist.unknown ? ' · ' + t('route_km_unknown', { n: dist.unknown }) : '') + '</div>' : '') + '</div>';
+  }
+  /** Copy text: navigator.clipboard, else a hidden textarea + execCommand (older iOS / non-secure pages). Always answers with a toast. */
+  function copyText(text, code) {
+    function ok() { toast(I.t('route_copied', null, code)); return true; }
+    function bad() { toast(I.t('route_copy_fail', null, code)); return false; }
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+        document.body.appendChild(ta); ta.focus(); ta.select(); try { ta.setSelectionRange(0, text.length); } catch (e) {}
+        var done = document.execCommand && document.execCommand('copy'); ta.remove();
+        return done ? ok() : bad();
+      } catch (e) { return bad(); }
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(text).then(ok, function () { return fallback(); });
+    }
+    return Promise.resolve(fallback());
+  }
+  function bindRouteCopy(root, code) {
+    Array.prototype.forEach.call(root.querySelectorAll('[data-copy]'), function (b) {
+      b.onclick = function () { pressed(b); copyText(b.getAttribute('data-copy'), code); };
+    });
+  }
+  /** PDF of one day from the server (same scope as the breakdown). The file is offered as a download AND as a tap-to-open link (iOS standalone apps ignore silent downloads). */
+  function savePdf(p, box, code) {
+    var bin = atob(p.base64), arr = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    var url = URL.createObjectURL(new Blob([arr], { type: p.mime || 'application/pdf' }));
+    if (box) box.innerHTML = '<a class="btn lime" id="brkPdfLink" href="' + url + '" download="' + esc(p.name) + '" target="_blank" rel="noopener">📄 ' + esc(I.t('brk_pdf_open', null, code)) + ' · ' + esc(p.name) + '</a>';
+    var a = $('brkPdfLink'); if (a) try { a.click(); } catch (e) {}
+    return url;
+  }
   function breakdownHtml(r, code) {
     var t = function (k, p) { return esc(I.t(k, p || null, code)); };
     var lines = r.lines || [], tot = r.totals || {};
@@ -501,7 +701,7 @@
       '<div class="kpi brk-kpi"><div><b>' + inr(tot.spend) + '</b><span class="hint">' + t('brk_total_spend') + '</span></div><div><b>' + inr(tot.companyPaid) + '</b><span class="hint">' + t('brk_company_paid') + '</span></div><div><b>' + inr(tot.claimable) + '</b><span class="hint">' + t('brk_total_claim') + '</span></div></div>' +
       (r.dayStatus ? '<div class="brk-day">' + t('brk_day_status') + ': <span class="pill ' + pill(r.dayStatusGroup) + '">' + esc(lab('stat_', r.dayStatus, code)) + '</span>' +
         (r.approval && r.approval.approved !== '' && r.approval.approved != null && (r.approval.status === 'PARTIAL' || Number(r.approval.minus) > 0) ? ' · ' + t('brk_approved_amt', { a: r.approval.approved, m: r.approval.minus || 0 }) : '') + '</div>' : '') +
-      '</div>' +
+      '</div>' + routeCardsHtml(r.routes, code, r.distance, false) +
       (lines.length ? lines.map(function (x) {
         var o = x.odo;
         return '<div class="card brk-line' + (x.payer && x.payer.infoOnly ? ' info-only' : '') + '">' +
@@ -511,21 +711,50 @@
             (o.gmapKm ? '<span>' + t('brk_gmap') + ': <b>' + esc(o.gmapKm) + '</b>' + (o.kmCheck ? ' · ' + esc(o.kmCheck) : '') + '</span>' : '') + '</div>' +
             '<div class="brk-photos">' + link(o.openPhoto, 'brk_photo_open') + link(o.closePhoto, 'brk_photo_close') + '</div>' : '') +
           ((x.bills || []).length ? '<div class="brk-photos">' + x.bills.map(function (u) { return '<a class="brk-ph" href="' + esc(u) + '" target="_blank" rel="noopener">🧾 ' + t('brk_bill') + '</a>'; }).join('') + '</div>' : '') +
-          '<div class="brk-grid"><span>' + t('brk_who_paid') + '</span><b class="brk-payer">' + esc(payerLabel(x.payer, code)) + '</b>' +
+          (x.distance ? '<div class="hint brk-dist">' + kmText(x.distance.km, code) + '</div>' : '') + '<div class="brk-grid"><span>' + t('brk_who_paid') + '</span><b class="brk-payer">' + esc(payerLabel(x.payer, code)) + '</b>' +
           '<span>' + t('brk_amount') + '</span><b>' + inr(x.amount) + '</b><span>' + t('brk_claimable') + '</span><b>' + inr(x.claim) + '</b>' +
           '<span>' + t('brk_status') + '</span><b><span class="pill ' + pill(x.statusGroup) + '">' + esc(lab('stat_', x.status, code)) + '</span></b></div>' +
           ((o && o.flags) || x.flags ? '<div class="hint">⚠ ' + t('brk_flags') + ': ' + esc((o && o.flags) || x.flags) + '</div>' : '') +
           (x.source && x.source !== 'NORMAL' ? '<div class="hint">🏢 ' + t('brk_admin_entry') + '</div>' : '') +
           (x.payer && x.payer.infoOnly ? '<div class="hint">' + t('brk_info_only') + '</div>' : '') + '</div>';
       }).join('') : '<div class="card hint">' + t('brk_none') + '</div>') +
+      '<button type="button" class="btn lime no-print" id="brkPdf" style="margin-bottom:8px">📄 ' + t('brk_pdf') + '</button><div id="brkPdfOut" class="no-print"></div>' +
       '<button type="button" class="btn ghost no-print" id="brkPrint">🖨 ' + t('brk_print') + '</button>';
+  }
+  /** v17: the PDF has its own date picker, and an engineer picker for the roles that may see other people's days (the server still checks). */
+  function pdfPickers(box, r, email, date, code) {
+    var btn = $('brkPdf'); if (!btn) return;
+    var team = !!(B && (B.isManager || (B.employee && B.employee.superAdmin)));
+    btn.insertAdjacentHTML('beforebegin', '<div class="brk-pdfpick no-print"><label class="f"><span>' + esc(I.t('brk_pdf_date', null, code)) + '</span><input type="date" id="brkPdfD" value="' + esc(date) + '"></label>' +
+      (team ? '<label class="f"><span>' + esc(I.t('brk_pdf_eng', null, code)) + '</span><select id="brkPdfE"><option value="">' + esc(B.employee.name) + '</option></select></label>' : '') + '</div>');
+    if (!team) return;
+    VenusAPI.post({ action: 'teamList' }).then(function (tl) {
+      var sel = $('brkPdfE'); if (!sel) return;
+      var me = B.employee.email, list = ((tl && tl.engineers) || []).filter(function (e) { return e.email !== me; });
+      sel.innerHTML = '<option value="">' + esc(B.employee.name) + '</option>' + list.map(function (e) { return '<option value="' + esc(e.email) + '">' + esc(e.name) + (e.employeeId ? ' · ' + esc(e.employeeId) : '') + '</option>'; }).join('');
+      sel.value = email && email !== me ? email : '';
+    }).catch(function () {});
   }
   function loadBreakdown(box, email, date, code) {
     box.innerHTML = '<div class="hint">' + esc(I.t('brk_loading', code)) + '</div>';
     return VenusAPI.post({ action: 'dayBreakdown', targetEmail: email || '', date: date }).then(function (r) {
       if (!r.ok) { box.innerHTML = '<div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div>'; return r; }
       box.innerHTML = breakdownHtml(r, code);
+      var selfDay = !email || email === (B.employee && B.employee.email);
+      if (selfDay && r.date && B && r.date < B.today) box.insertAdjacentHTML('afterbegin', '<div class="banner info no-print" id="brkLocked">🔒 ' + esc(I.t('day_locked', null, code)) + '</div>');
+      pdfPickers(box, r, email, date, code);
       var pb = $('brkPrint'); if (pb) pb.onclick = function () { pressed(pb); try { window.print(); } catch (e) {} };
+      bindRouteCopy(box, code);
+      var pdf = $('brkPdf');
+      if (pdf) pdf.onclick = function () {
+        pressed(pdf); pdf.disabled = true; toast(I.t('brk_pdf_making', null, code));
+        var pdfDate = ($('brkPdfD') && $('brkPdfD').value) || date, pdfEmail = $('brkPdfE') ? $('brkPdfE').value : (email || '');
+        VenusAPI.post({ action: 'dayBreakdownPdf', targetEmail: pdfEmail || '', date: pdfDate, lang: code }).then(function (p) {
+          pdf.disabled = false;
+          if (!p || !p.ok) { toast(((p && p.errors) || ['PDF failed']).join(' ')); return; }
+          savePdf(p, $('brkPdfOut'), code); toast(I.t('brk_pdf_ready', null, code));
+        }).catch(function (e) { pdf.disabled = false; toast(e.message); });
+      };
       reveal($('brkCard'));
       return r;
     }).catch(function (e) { box.innerHTML = '<div class="banner bad">' + esc(e.message) + '</div>'; });
@@ -1196,21 +1425,22 @@
 
   function adminBackdates() {
     VenusAPI.post({ action: 'adminBackdateList' }).then(function (r) {
-      $('adminBody').innerHTML = '<div class="card"><h2>Backdate / re-edit requests</h2><div class="hint">Grant a 1–60 minute window. Max 3 days per engineer per month (checked again on grant). Forgotten bills: use Admin entry.</div><div class="list" id="bdl">' +
+      var canGrant = !!r.canGrant; // v17: only Ramachandran (Super Admin) grants or denies; managers see the status
+      $('adminBody').innerHTML = '<div class="card"><h2>Backdate / re-edit requests</h2><div class="hint">' + (canGrant ? 'Grant a 1–60 minute window. Max 3 days per engineer per month (checked again on grant). A day is locked after midnight (IST): only you approve a backdate or re-edit, per engineer.' : 'View only: a day is locked after midnight (IST). Only Ramachandran (Super Admin) approves a backdate or re-edit — you can see the request status here.') + '</div><div class="list" id="bdl">' +
         ((r.rows || []).map(function (x) {
           var open = String(x.status).toUpperCase() === 'REQUESTED';
           return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><b>' + esc(x.name) + ' · ' + esc(x.date) + ' · ' + esc(x.kind) + '</b><span class="pill ' + (open ? 'warn' : 'neutral') + '">' + esc(x.status) + '</span></div>' +
             '<small>' + esc(x.reason || '') + ' · used this month ' + x.usedThisMonth + '/3' + (x.expiresAt ? ' · until ' + esc(x.expiresAt) : '') + '</small>' +
-            (open ? '<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input data-min="' + esc(x.id) + '" inputmode="numeric" value="15" style="width:70px"> min <button ' + small('lime') + ' data-g="' + esc(x.id) + '">Grant</button><button ' + small('danger') + ' data-x="' + esc(x.id) + '">Deny</button></div>' : '') + '</div>';
+            (open && canGrant ? '<div style="display:flex;gap:6px;align-items:center;margin-top:6px"><input data-min="' + esc(x.id) + '" inputmode="numeric" value="15" style="width:70px"> min <button ' + small('lime') + ' data-g="' + esc(x.id) + '">Grant</button><button ' + small('danger') + ' data-x="' + esc(x.id) + '">Deny</button></div>' : '') + '</div>';
         }).join('') || '<div class="hint">No requests.</div>') + '</div></div>' +
-        '<div class="card"><h2>Grant directly</h2><label class="f"><span>Engineer email</span><input id="gE"></label><label class="f"><span>Date</span><input id="gD" type="date"></label>' +
-        '<label class="f"><span>Minutes (1–60)</span><input id="gM" value="15" inputmode="numeric"></label><button class="btn navy" id="gGo" style="margin-top:8px">Grant window</button></div>';
+        (canGrant ? '<div class="card"><h2>Grant directly</h2><label class="f"><span>Engineer email</span><input id="gE"></label><label class="f"><span>Date</span><input id="gD" type="date"></label>' +
+        '<label class="f"><span>Minutes (1–60)</span><input id="gM" value="15" inputmode="numeric"></label><button class="btn navy" id="gGo" style="margin-top:8px">Grant window</button></div>' : '');
       $('bdl').onclick = function (e) {
         var g = e.target.closest('[data-g]'), x = e.target.closest('[data-x]');
         if (g) { var id = g.getAttribute('data-g'); VenusAPI.post({ action: 'adminGrantBackdate', id: id, minutes: Number(document.querySelector('[data-min="' + id + '"]').value) }).then(function (res) { toast(res.ok ? 'Open until ' + res.expiresAt : (res.errors || []).join(' ')); adminBackdates(); }); }
         if (x) { var note = prompt('Reason for denying?') || ''; VenusAPI.post({ action: 'adminDenyBackdate', id: x.getAttribute('data-x'), note: note }).then(function () { adminBackdates(); }); }
       };
-      $('gGo').onclick = function () { VenusAPI.post({ action: 'adminGrantBackdate', targetEmail: $('gE').value, date: $('gD').value, minutes: Number($('gM').value) }).then(function (res) { toast(res.ok ? 'Open until ' + res.expiresAt : (res.errors || []).join(' ')); adminBackdates(); }); };
+      if ($('gGo')) $('gGo').onclick = function () { VenusAPI.post({ action: 'adminGrantBackdate', targetEmail: $('gE').value, date: $('gD').value, minutes: Number($('gM').value) }).then(function (res) { toast(res.ok ? 'Open until ' + res.expiresAt : (res.errors || []).join(' ')); adminBackdates(); }); };
     });
   }
 
@@ -1368,7 +1598,8 @@
       draft.startClientId = draft.startClientId || ('st-' + uuid());
       body = { action: 'startTrip', clientId: draft.startClientId, trip: {
         vehicle: draft.vehicle || draft.mode, date: (draft.capturedAt || B.today).slice(0, 10), openingOdo: draft.openingOdo,
-        startPlace: draft.startPlace, destination: draft.endPlace, openingPhoto: photoRef(draft.openingPhoto), thumb: draft.openingPhoto && draft.openingPhoto.thumb, startGps: g
+        startPlace: draft.startPlace, destination: draft.endPlace, openingPhoto: photoRef(draft.openingPhoto), thumb: draft.openingPhoto && draft.openingPhoto.thumb, startGps: g,
+        ongoing: !!draft.ongoing
       } };
       return sendOrQueue('startTrip', body);
     }).then(function (res) {
@@ -1471,7 +1702,7 @@
     };
   }
   function applyNavLabels() {
-    var map = { home: ['🏠', 'nav_today'], trip: ['➕', 'nav_trip'], queue: ['📤', 'nav_queue'], day: ['📊', 'nav_summary'] };
+    var map = { home: ['🏠', 'nav_today'], trip: ['➕', 'nav_trip'], queue: ['📤', 'nav_queue'], day: ['📊', 'nav_summary'], reports: ['📈', 'nav_reports'] };
     Array.prototype.forEach.call(document.querySelectorAll('.nav button[data-go]'), function (b) {
       var m = map[b.getAttribute('data-go')]; if (!m) return;
       b.innerHTML = '<span>' + m[0] + '</span>' + TE(m[1]);
@@ -1684,12 +1915,13 @@
   try { history.replaceState(null, '', location.pathname + location.search + '#welcome'); } catch (e) {}
   requestPersistentStorage();
   var splashAt = Date.now();
-  readLink().then(loadProfile).then(boot).then(function () { VenusSync.start(); VenusSync.run(); refreshLocal(); checkUpdate(); })
+  readLink().then(loadProfile).then(boot).then(function () { VenusSync.start(); VenusSync.run(); refreshLocal(); checkUpdate(); tripKeepAlive(); })
     .catch(function () {}).then(function () { setTimeout(hideSplash, Math.max(0, 900 - (Date.now() - splashAt))); });
   setTimeout(hideSplash, 6000);
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') { VenusSync.run(); refreshLocal(); checkUpdate(); }
+    if (document.visibilityState === 'visible') { VenusSync.run(); refreshLocal(); checkUpdate(); tripKeepAlive(); }
   });
   window.addEventListener('pageshow', function () { VenusSync.run(); });
   setInterval(checkUpdate, 15 * 60000);
+  setInterval(tripKeepAlive, 5 * 60000); // v17: midnight rollover check + last-known location while a trip is open
 })();

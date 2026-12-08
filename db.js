@@ -91,7 +91,7 @@
       });
     },
     pendingCount: function () {
-      return this.allQueue().then(function (rows) { return rows.filter(function (r) { return r.status === 'pending' || r.status === 'error'; }).length; });
+      return this.allQueue().then(function (rows) { return rows.filter(function (r) { return r.status !== 'done'; }).length; }); // v19: 'fix' items count too (forced-update check)
     }
   };
 })(window);

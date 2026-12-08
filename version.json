@@ -1,1 +1,1 @@
-{"version":"pwa-v18","released":"2026-12-06","notes":"v18: the manager late-entry flow is removed (menu item, API, engineer toggle); a past day changes only with a Super Admin backdate approval. Includes all of v17."}
+{"version":"pwa-v19","released":"2026-12-08","notes":"v19: back button, Venus loader, in-app PDF viewer, Trip Start/End GPS flow, company (Master Customers) type-ahead, company-booked tickets, bus/petrol/Other/DA rules, Extras merged into Other, auto-sync with a Needs-your-fix card (no Queue screen). Includes all of v18."}

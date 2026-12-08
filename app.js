@@ -15,20 +15,62 @@
   function hhmm(t) { var m = /(\d{2}):(\d{2})/.exec(String(t || '').slice(10)) || /(\d{2}):(\d{2})/.exec(String(t || '')); return m ? m[1] + ':' + m[2] : String(t || ''); }
 
   window.VenusApp = {
-    setSyncBadge: function (online, pending) {
-      lastBadge = [online, pending]; // v15: re-drawn in the new language when the picker changes
+    toast: function (m) { toast(m); },
+    /** v19: non-interactive status chip: "⏳ N waiting to sync" / "✓ All synced" / "Offline". 'fix' items are on the Home card. */
+    setSyncBadge: function (online, pending, fix) {
+      lastBadge = [online, pending, fix]; // v15: re-drawn in the new language when the picker changes
       var el = $('syncBadge'); if (!el) return;
-      if (!online) { el.className = 'sync off'; el.textContent = T('badge_offline') + (pending ? ' · ' + pending : ''); }
-      else if (pending) { el.className = 'sync pend'; el.textContent = T('badge_syncing') + ' · ' + pending; }
-      else { el.className = 'sync ok'; el.textContent = T('badge_online'); }
+      el.setAttribute('aria-live', 'polite'); el.setAttribute('role', 'status');
+      if (!online) { el.className = 'sync off'; el.textContent = T('chip_offline') + (pending ? ' · ⏳ ' + pending : ''); }
+      else if (pending) { el.className = 'sync pend'; el.textContent = T('chip_waiting', { n: pending }); }
+      else if (fix) { el.className = 'sync pend'; el.textContent = T('chip_fix', { n: fix }); }
+      else { el.className = 'sync ok'; el.textContent = T('chip_synced'); }
       if (window.__v12Badge) window.__v12Badge(online, pending);
+      if (fixCountShown !== (fix || 0)) { fixCountShown = fix || 0; if (B && route.split('/')[0] === 'home') paintFixCards(); }
     },
     // v13: after queued items reach the server, refresh (server pending trip replaces the phone copy) when not mid-form
-    onSynced: function () { if (B && /^(home|day|queue)$/.test(route)) boot(); }
+    onSynced: function (n) { toast(n === 1 ? T('synced_1') : T('synced_n', { n: n })); if (B && /^(home|day)$/.test(route)) boot(); }
   };
 
-  function go(name) { route = name; history.replaceState(null, '', '#' + name); render(); }
-  window.addEventListener('hashchange', function () { route = (location.hash || '#home').replace(/^#/, '') || 'home'; render(); });
+  var fixCountShown = -1;
+  // ======================= v19: real in-app history (back button / Android back returns to the previous screen) =======================
+  var navDepth = 0, NAVSEQ = 0, routeFromHistory = false;
+  function hashRoute() {
+    var h = (location.hash || '').replace(/^#/, '');
+    if (/^att=/.test(h)) h = '';
+    return h || '';
+  }
+  function go(name, opts) {
+    opts = opts || {};
+    name = String(name || 'home');
+    var changed = name !== route;
+    if (changed) NAVSEQ++;
+    route = name;
+    try {
+      if (!changed || opts.replace) history.replaceState({ venus: 1, route: name, depth: navDepth }, '', '#' + name);
+      else { navDepth++; history.pushState({ venus: 1, route: name, depth: navDepth }, '', '#' + name); }
+    } catch (e) {}
+    if (changed && window.VenusLoader && B) VenusLoader.nav(220); // immediate reticle on every route change
+    render();
+  }
+  /** In-app back: use our own history entry when there is one, else the role's fallback screen (never leaves the PWA). */
+  function appBack(fallback) {
+    var st = null; try { st = history.state; } catch (e) {}
+    if (st && st.venus && (st.depth || 0) > 0) { history.back(); return; }
+    go(fallback || 'home', { replace: true });
+  }
+  function onHistoryNav(e) {
+    if (window.VenusPdf && VenusPdf.isOpen()) { VenusPdf.close(); try { history.pushState({ venus: 1, route: route, depth: navDepth }, '', '#' + route); } catch (x) {} return; }
+    var st = e && e.state;
+    var h = hashRoute() || 'welcome';
+    if (st && st.venus) navDepth = st.depth || 0;
+    if (h === route) return;
+    NAVSEQ++; route = h;
+    if (window.VenusLoader && B) VenusLoader.nav(220);
+    render();
+  }
+  window.addEventListener('popstate', onHistoryNav);
+  window.addEventListener('hashchange', function (e) { onHistoryNav(e); });
 
   /** v13: the personal link is an invite. Strip it from the URL at once (it never stays in history), keep it in memory
    *  only, and exchange it for a per-device token. A v12 phone's saved link is exchanged silently. */
@@ -48,8 +90,25 @@
     });
   }
 
+  // v19: paint the cached bootstrap at once (before the network answers) so a reload / back never shows a blank screen.
+  var paintedFromCache = false;
+  function paintCachedBoot() {
+    if (B || !VenusAPI.hasLogin()) return Promise.resolve();
+    return VenusDB.get('boot').then(function (cached) {
+      if (!cached || B) return;
+      return VenusDB.get('localTrip').then(function (lt) {
+        if (B) return;
+        B = cached; B._fromCache = true; paintedFromCache = true;
+        if (lt && !B.pendingTrip) B.pendingTrip = lt;
+        filterDismissedNotes();
+        attachPlanned(B);
+        $('nav').hidden = false; showAdminNav(cached.employee); render();
+      });
+    }).catch(function () {});
+  }
   function boot() {
     if (!VenusAPI.hasLogin()) { renderLogin(); return Promise.resolve(); }
+    paintCachedBoot();
     return VenusAPI.ensureSession().catch(function () { return null; }).then(function (x) {
       if (x && x.needGoogle) return { _google: x };
       return VenusAPI.post({ action: 'bootstrap' }, { noPrompt: true });
@@ -62,6 +121,7 @@
       return reconcileLocalTrip(b).then(function () {
         B = b;
         AUTH = { e: b.employee.email };
+        filterDismissedNotes(); // v19
         VenusDB.set('boot', b);
         $('nav').hidden = false;
         showAdminNav(b.employee);
@@ -91,6 +151,13 @@
   }
 
   /** v13 offline Start: a trip started offline lives on the phone until its startTrip syncs; then the server copy wins. */
+  /** v19: planned destination typed in the running-trip popup lives on the phone; re-attach it to the running trip. */
+  function attachPlanned(b) {
+    return VenusDB.get('plannedDest').then(function (pd) {
+      if (pd && b && b.pendingTrip && !b.pendingTrip.plannedDestination) b.pendingTrip.plannedDestination = pd.value || '';
+      if (!b || !b.pendingTrip) return VenusDB.set('plannedDest', null);
+    }).catch(function () {});
+  }
   function reconcileLocalTrip(b) {
     return VenusDB.get('localTrip').then(function (lt) {
       if (!lt) return;
@@ -99,7 +166,7 @@
         var stillQueued = rows.some(function (r) { return r.clientId === lt.clientId && (r.status === 'pending' || r.status === 'error'); });
         if (stillQueued) b.pendingTrip = lt; else return VenusDB.set('localTrip', null);
       });
-    });
+    }).then(function () { return attachPlanned(b); });
   }
 
   function renderLogin(err) {
@@ -182,7 +249,7 @@
 
   function render() {
     if (!B && route !== 'login') { /* still booting */ return; }
-    var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: viewQueue, day: viewDay, admin: viewAdmin, sadmin: viewAdmin,
+    var map = { home: viewHome, trip: viewTrip, start: viewStart, end: viewEnd, queue: function () { go('home', { replace: true }); }, day: viewDay, admin: viewAdmin, sadmin: viewAdmin,
       notes: viewNotes, backdate: viewBackdate, dash: viewDash, places: viewPlaces, super: viewSuper, welcome: viewWelcome, brk: viewBreakdown, reports: viewReports };
     app.onclick = null;
     var key = route.split('/')[0];
@@ -198,12 +265,22 @@
     });
   }
 
+  /** v19: one-line 'Add to Home screen' hint when opened in a browser tab / chat browser (not when installed). */
+  function installHintHtml() {
+    var standalone = false;
+    try { standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; } catch (e) {}
+    if (standalone) return '';
+    try { if (localStorage.getItem('venusInstallHintHide') === '1') return ''; } catch (e) {}
+    return '<div class="hint install-hint no-print" id="installHint">📲 ' + TE('install_hint') + ' <button type="button" class="gps-refresh" id="installHide" aria-label="hide">✕</button></div>';
+  }
+  function bindInstallHint() { var b = $('installHide'); if (b) b.onclick = function () { try { localStorage.setItem('venusInstallHintHide', '1'); } catch (e) {} var h = $('installHint'); if (h) h.remove(); }; }
+
   function viewHome() {
     var pend = B.pendingTrip, trips = B.todayTrips || [];
     app.innerHTML =
       (B._offline ? '<div class="banner warn">' + TE('offline_banner') + '</div>' : '') +
-      statusCardHtml() +
-      (pend ? '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(pend.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(pend.vehicle)) + ' · ' + TE('opening_km', { n: pend.openingOdo }) + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small>' + tripOngoingHtml(pend) + '<div style="margin-top:10px"><button class="btn lime" id="goEnd">' + TE('end_trip') + '</button></div></div>' : '') +
+      statusCardHtml() + installHintHtml() + '<div id="fixHost"></div>' +
+      (pend ? '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(pend.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(pend.vehicle)) + ' · ' + TE('opening_km', { n: pend.openingOdo }) + (pend.destination ? ' · → ' + esc(pend.destination) : '') + '</small>' + tripOngoingHtml(pend) + '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn lime" id="goEnd" style="flex:1">' + TE('end_trip_btn') + '</button><button class="btn ghost" id="goRun" style="flex:1;color:#fff;border-color:#94a3b8">' + TE('view_trip_btn') + '</button></div></div>' : '') +
       '<div class="card welcome-ish"><div style="display:flex;align-items:center;gap:12px">' +
       '<button class="av-btn" id="homeAv" title="' + TE('profile_photo') + '">' + avatarHtml(B.employee.name, B.employee.email, myPhoto(), 44) + '</button>' +
       '<div><b>' + esc(B.employee.name) + '</b><div class="hint">' + esc(B.employee.designation || B.employee.role) + ' · ' + esc(B.employee.email) + '</div></div></div>' +
@@ -221,14 +298,17 @@
       securityCardHtml();
     var gt = $('goTrip'); if (gt) gt.onclick = function () { go(pend ? 'end' : 'trip'); };
     var ge = $('goEnd'); if (ge) ge.onclick = function () { go('end'); };
+    var gr = $('goRun'); if (gr) gr.onclick = function () { showRunningSheet(); };
     if ($('homeAv')) $('homeAv').onclick = profilePhotoSheet;
     bindLang('hLang', render);
     bindTripOngoing();
     bindV11Home();
     bindSecurityCard();
+    bindInstallHint();
+    paintFixCards();
   }
   function tripRow(t) {
-    return '<div class="item"><div><b>' + esc(modeL(t.mode)) + (t.customer ? ' · ' + esc(t.customer) : '') + '</b><small>' +
+    return '<div class="item"><div><b>' + esc(modeL(t.mode)) + (t.company ? ' · ' + esc(t.company) : '') + (t.customer ? ' · ' + esc(t.customer) : '') + '</b><small>' +
       esc([t.from, t.to].filter(Boolean).join(' → ')) + (t.capturedAt ? ' · ' + esc(hhmm(t.capturedAt)) : '') + '</small></div>' +
       '<div style="text-align:right"><b>' + inr(t.amount) + '</b><br><span class="pill ' + (t.status === 'APPROVED' ? 'ok' : 'warn') + '">' + esc(stL(t.status)) + '</span></div></div>';
   }
@@ -240,24 +320,28 @@
       $('back').onclick = function () { go('home'); };
       return;
     }
-    draft = { clientId: uuid(), capturedAt: istNow(), mode: '', startPlace: '', endPlace: '', customerName: '', customerPlace: '', customerPhone: '', customerEmail: '', amount: '' };
+    var fixD = B._fixDraft; B._fixDraft = null;
+    draft = fixD || { clientId: uuid(), capturedAt: istNow(), mode: '', startPlace: '', endPlace: '', customerName: '', customerPlace: '', customerPhone: '', customerEmail: '', amount: '' };
     app.innerHTML = '<div class="card"><h2>' + TE('new_trip') + '</h2>' +
       '<div class="lab">' + TE('mode') + '</div><div class="chips" id="modes"></div>' +
+      '<div id="companyHost"></div>' +
       '<div class="hint">' + TE('time_locked', { t: draft.capturedAt }) + '</div>' +
       '<div id="formArea"></div></div>';
     var box = $('modes');
-    var modeList = (B.modes || []).concat(B.expenseTypes || []).filter(function (m, i, a) { return a.indexOf(m) === i; });
-    if (!modeList.length) modeList = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'Food', 'DA', 'Other', 'EXTRA'];
+    var modeList = (B.modes || []).concat(B.expenseTypes || []).filter(function (m, i, a) { return a.indexOf(m) === i && m !== 'EXTRA' && m !== 'Food'; }); // v19: Extras -> Other, Food removed
+    if (!modeList.length) modeList = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'DA', 'Other'];
     modeList.forEach(function (m) {
-      var b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = modeL(m); b.setAttribute('data-m', m); b.onclick = function () { draft.mode = m; paintModes(); formForMode(); };
+      var b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = modeL(m); b.setAttribute('data-m', m); b.onclick = function () { draft.mode = m; paintModes(); paintCompanyHost(); formForMode(); };
       box.appendChild(b);
     });
+    if (draft.mode) { paintModes(); paintCompanyHost(); formForMode(); }
     function paintModes() { Array.prototype.forEach.call(box.children, function (c) { c.classList.toggle('on', c.getAttribute('data-m') === draft.mode); }); }
   }
 
   function formForMode() {
     var area = $('formArea'); if (!area) return;
-    var optionalStart = /^(Auto|Taxi|Bus|Train|Flight|Petrol|EV Charging)$/.test(draft.mode);
+    var optionalStart = /^(Auto|Taxi|Bus|Train|Flight|EV Charging)$/.test(draft.mode);
+    if (draft.mode === 'Petrol') { petrolForm(area); return; }
     if (draft.mode === 'Bike' || draft.mode === 'Car') {
       area.innerHTML = '<div class="banner info">' + TE('bike_first_start', { m: modeL(draft.mode) }) + '</div>' +
         '<button class="btn navy" id="toStart">' + TE('start_mode_trip', { m: modeL(draft.mode) }) + '</button>';
@@ -271,6 +355,7 @@
       $('toStart').onclick = function () { draft.vehicle = draft.mode; draft.skipOdo = true; go('start'); };
       bindFields(area, false);
       $('submitTrip').onclick = function () { submitPublic(); };
+      oneStepExtras(area);
       return;
     }
     area.innerHTML = expenseHtml() + '<button class="btn lime" id="submitTrip">' + TE('save_expense') + '</button>';
@@ -290,10 +375,11 @@
     return payModeHtml() +
       (draft.mode === 'EV Charging' ? '<label class="f"><span>' + TE('charging_location') + '</span><select id="evLocation"><option value="">' + TE('select') + '</option>' + evOpts + '</select></label>' +
         '<label class="f"><span>' + TE('units') + '</span><input id="evUnits" inputmode="decimal" value="' + esc(draft.evUnits || '') + '"></label><div class="hint" id="evHint"></div>' :
-       draft.mode === 'DA' ? '<label class="f"><span>' + TE('state_ut') + '</span><select id="daState"><option value="">' + TE('select_state') + '</option>' + stOpts + '</select></label><div class="hint">' + TE('da_auto') + '</div>' :
+       draft.mode === 'DA' ? '<label class="f"><span>' + TE('state_ut') + '</span><select id="daState"><option value="">' + TE('select_state') + '</option>' + stOpts + '</select></label><div class="hint">' + TE('da_fixed') + '</div>' :
        '<label class="f"><span>' + TE('amount_numbers') + '</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"></label>') +
-      ((draft.mode === 'Lodge' || draft.mode === 'Food') ? '<div class="lab">' + TE('shared_stay') + '</div><label class="f" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="sharedOn" style="width:auto;min-height:0"' + (draft.sharedOn ? ' checked' : '') + '> ' + TE('shared_yes') + '</label><div id="shareBox" class="share-list"></div>' : '') +
-      '<label class="f"><span>' + TE('notes') + '</span><input id="notes" value="' + esc(draft.notes || '') + '"></label>' +
+      (draft.mode === 'Lodge' ? '<div class="lab">' + TE('shared_stay') + '</div><label class="f" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="sharedOn" style="width:auto;min-height:0"' + (draft.sharedOn ? ' checked' : '') + '> ' + TE('shared_yes') + '</label><div id="shareBox" class="share-list"></div>' : '') +
+      (draft.mode === 'Other' ? '<label class="f"><span>' + TE('other_desc') + '</span><input id="notes" minlength="3" required value="' + esc(draft.notes || '') + '"></label>'
+        : '<label class="f"><span>' + TE('notes') + '</span><input id="notes" value="' + esc(draft.notes || '') + '"></label>') +
       ((draft.mode === 'Lodge' && B.lodgeLimit) ? '<div class="hint">' + TE('lodge_limit_hint', { n: B.lodgeLimit }) + '</div>' : '');
   }
   function bindExpense() {
@@ -314,27 +400,41 @@
     if (loc && u) h.textContent = T('ev_amount', { u: u, r: loc.rate, a: Math.round(u * loc.rate * 100) / 100 });
     else h.textContent = loc ? T('ev_rate', { r: loc.rate }) : T('ev_pick');
   }
+  /** v19: "Who paid" first, then "Who did you share with?" (searchable multi-select of the team: id + name, self excluded). */
   function renderShare() {
     var box = $('shareBox'); if (!box) return;
     if (!draft.sharedOn) { box.innerHTML = ''; return; }
-    // v17: only employee id + display name of the people this person may pick (no e-mail / phone / role), from the non-admin shareCandidates action
     VenusAPI.post({ action: 'shareCandidates' }).then(function (r) {
       if (!r || !r.ok) throw new Error('share');
-      var rows = r.people || [], me = r.me || { id: '', name: B.employee.name };
+      var me = r.me || { id: '', name: B.employee.name };
+      var rows = (r.people || []).filter(function (e) { return e.id !== me.id; });
       B.colleagues = rows; B._shareMe = me;
-      box.innerHTML = '<div class="hint">' + TE('share_hint') + '</div>' +
-        rows.map(function (e) {
-          return '<label><input type="checkbox" data-share="' + esc(e.id) + '" ' + ((draft.sharers || []).indexOf(e.id) >= 0 ? 'checked' : '') + '> ' + esc(e.name) + '</label>';
-        }).join('') +
-        '<label class="f"><span>' + TE('who_paid') + '</span><select id="payerId"><option value="' + esc(me.id) + '">' + esc(T('share_me', { n: me.name })) + '</option>' + rows.map(function (e) {
+      draft.sharers = (draft.sharers || []).filter(function (id) { return rows.some(function (e) { return e.id === id; }); });
+      box.innerHTML = '<label class="f"><span>' + TE('who_paid') + '</span><select id="payerId"><option value="' + esc(me.id) + '">' + esc(T('share_me', { n: me.name })) + '</option>' + rows.map(function (e) {
           return '<option value="' + esc(e.id) + '"' + (draft.payerId === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>';
-        }).join('') + '</select></label>';
-      box.onchange = function (ev) {
-        var t = ev.target;
-        if (t && t.getAttribute('data-share')) {
-          draft.sharers = Array.prototype.map.call(box.querySelectorAll('[data-share]:checked'), function (c) { return c.getAttribute('data-share'); });
-        }
-        if ($('payerId')) draft.payerId = $('payerId').value;
+        }).join('') + '</select></label>' +
+        '<div class="lab">' + TE('who_shared') + '</div><div class="hint">' + TE('share_hint') + '</div>' +
+        '<input id="shareQ" class="share-q" placeholder="' + TE('share_search') + '" autocomplete="off">' +
+        '<div class="hint" id="sharePicked"></div><div id="shareList" class="share-list"></div>';
+      function paintList() {
+        var q = (($('shareQ') && $('shareQ').value) || '').trim().toLowerCase();
+        var payer = draft.payerId && draft.payerId !== me.id ? draft.payerId : '';
+        $('shareList').innerHTML = rows.filter(function (e) { return !q || String(e.name).toLowerCase().indexOf(q) >= 0 || String(e.id).toLowerCase().indexOf(q) >= 0; }).slice(0, 60).map(function (e) {
+          var on = (draft.sharers || []).indexOf(e.id) >= 0 || e.id === payer;
+          return '<label><input type="checkbox" data-share="' + esc(e.id) + '"' + (on ? ' checked' : '') + (e.id === payer ? ' disabled' : '') + '> ' + esc(e.name) + ' <small class="hint">' + esc(e.id) + '</small></label>';
+        }).join('');
+        var pn = payer ? (rows.filter(function (e) { return e.id === payer; })[0] || {}).name : '';
+        $('sharePicked').textContent = T('share_picked', { n: (draft.sharers || []).length + (payer && (draft.sharers || []).indexOf(payer) < 0 ? 1 : 0) }) + (pn ? ' · ' + T('share_payer_in', { n: pn }) : '');
+      }
+      paintList();
+      $('shareQ').oninput = paintList;
+      $('payerId').onchange = function () { draft.payerId = this.value; paintList(); };
+      $('shareList').onchange = function (ev) {
+        var t = ev.target, id = t && t.getAttribute('data-share'); if (!id) return;
+        var cur = draft.sharers || [];
+        if (t.checked && cur.indexOf(id) < 0) cur.push(id);
+        if (!t.checked) cur = cur.filter(function (x) { return x !== id; });
+        draft.sharers = cur; paintList();
       };
     }).catch(function () { box.innerHTML = '<div class="hint">' + TE('share_load_fail') + '</div>'; });
   }
@@ -347,14 +447,21 @@
     };
   }
   function submitExpense() {
+    if ($('notes')) draft.notes = $('notes').value;
+    if (draft.mode === 'Other' && String(draft.notes || '').replace(/\s+/g, ' ').trim().length < 3) { toast(T('other_desc_req')); if ($('notes')) $('notes').focus(); return; }
+    var sharers = (draft.sharedOn && draft.sharers) ? draft.sharers.slice() : [];
+    var me0 = (B._shareMe && B._shareMe.id) || '';
+    if (draft.sharedOn && draft.payerId && draft.payerId !== me0 && sharers.indexOf(draft.payerId) < 0) sharers.push(draft.payerId); // the payer is always in the share
     var body = { action: 'submitExpense', clientId: draft.clientId || uuid(), expense: {
       type: draft.mode, amount: draft.amount, payMode: draft.payMode || 'Own money', notes: draft.notes, capturedAt: draft.capturedAt || istNow(),
       evLocation: draft.evLocation, evUnits: draft.evUnits, daState: draft.daState,
-      sharerIds: (draft.sharedOn && draft.sharers) ? draft.sharers.slice() : [],
+      sharerIds: sharers, description: draft.mode === 'Other' ? draft.notes : undefined,
       payerId: draft.sharedOn ? (draft.payerId || '') : ''
     } };
+    if (draft.fixOf) body.fixOf = draft.fixOf;
     sendOrQueue('submitExpense', body).then(function (res) {
       var r = res.result || res;
+      if (r && r.ok && body.fixOf) VenusSync.resolveFix(body.fixOf).catch(function () {});
       if (r && r.ok) { toast(T('saved_amt', { a: inr(r.charge || r.amount) }) + (r.warnings && r.warnings.length ? ' · ' + r.warnings.join(', ') : '')); go('home'); boot(); }
       else if (res.queued) { toast(T('saved_offline')); go('home'); }
       else toast(((r && r.errors) || [T('not_saved')]).join('\n'));
@@ -363,21 +470,23 @@
 
   function fieldsHtml(isEnd) {
     return '<label class="f"><span>' + TE('start_place') + '</span><input id="startPlace" value="' + esc(draft.startPlace || (B.pendingTrip && B.pendingTrip.startLocation) || '') + '"' + (isEnd && B.pendingTrip ? ' readonly class="lock"' : '') + '></label>' +
-      '<label class="f"><span>' + TE('end_place') + '</span><input id="endPlace" value="' + esc(draft.endPlace || (B.pendingTrip && B.pendingTrip.destination) || '') + '"></label>' +
+      '<label class="f"><span>' + TE('end_place') + (isEnd && B.pendingTrip ? placeChipHtml('end') : '') + '</span><input id="endPlace" value="' + esc(draft.endPlace || (B.pendingTrip && (B.pendingTrip.plannedDestination || B.pendingTrip.destination)) || '') + '"></label>' +
       '<label class="f"><span>' + TE('customer_site') + '</span><input id="customerName" value="' + esc(draft.customerName || '') + '" autocomplete="off"><div class="suggest hide" id="custSug"></div></label>' +
       '<div class="row"><label class="f"><span>' + TE('place') + '</span><input id="customerPlace" value="' + esc(draft.customerPlace || '') + '"></label>' +
       '<label class="f"><span>' + TE('phone') + '</span><input id="customerPhone" inputmode="tel" value="' + esc(draft.customerPhone || '') + '"></label></div>' +
       '<label class="f"><span>' + TE('email') + '</span><input id="customerEmail" inputmode="email" value="' + esc(draft.customerEmail || '') + '"></label>' +
-      (isEnd || (draft.mode !== 'Bike' && draft.mode !== 'Car') ? '<label class="f"><span>' + TE('bill_amount') + '</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"><div class="hint" id="amtHint"></div></label>' +
+      (isEnd || (draft.mode !== 'Bike' && draft.mode !== 'Car') ? '<div id="billWrap"' + (draft.companyBooked ? ' hidden' : '') + '><label class="f"><span>' + TE('bill_amount') + '</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"><div class="hint" id="amtHint"></div></label>' +
         '<div class="lab">' + TE('bill_photo') + '</div><div class="photo"><button class="cam" type="button" id="camBill">📷 ' + TE('take_photo') + '</button><input id="fileBill" type="file" accept="image/*" capture="environment" hidden><div id="thumbBill"></div></div>' +
-        '<div class="hint">' + TE('live_cam_hint') + '</div>' : '') +
-      payModeHtml() + '<div class="hint" id="gpsHint"></div>';
+        '<div class="hint">' + TE('live_cam_hint') + '</div></div>' : '') +
+      '<div id="payWrap"' + (draft.companyBooked ? ' hidden' : '') + '>' + payModeHtml() + '</div><div class="hint" id="gpsHint"></div>';
   }
   function bindFields(root, isEnd) {
     ['startPlace', 'endPlace', 'customerName', 'customerPlace', 'customerPhone', 'customerEmail', 'amount'].forEach(function (k) {
       var el = $(k); if (!el) return;
       el.addEventListener('input', function () {
+        if (k === 'amount' && T19) { var nv = T19.numbersOnly(el.value); if (nv !== el.value) el.value = nv; } // v19: numbers only
         draft[k] = el.value;
+        if (k === 'amount' && draft.ticketId) draft.amountEdited = true;
         if (k === 'customerName') suggestCust(el.value);
         if (k === 'amount') warnAmount();
       });
@@ -411,28 +520,430 @@
     };
   }
 
+  function paintOdoLive() {
+    var h = $('odoLive'); if (!h || !T19) return;
+    var p = B.pendingTrip || {};
+    var c = T19.closingCheck(p.openingOdo, draft.closingOdo, 1000);
+    if (c.reason === 'empty') { h.textContent = ''; return; }
+    if (c.reason === 'low') { h.innerHTML = '<span class="pill bad">' + TE('odo_low') + '</span>'; return; }
+    h.innerHTML = TE('trip_km_live', { n: c.km }) + (c.reason === 'jump' ? ' <span class="pill warn">' + TE('odo_big_jump', { n: c.km }) + '</span>' : '');
+  }
+  function paintGpsKm() {
+    var box = $('gpsKmVal'); if (!box || !T19) return;
+    var p = B.pendingTrip || {};
+    var end = draft.endGpsLive || draft.endGps || null;
+    var k = T19.gpsKm(p.startGps, end, draft.roadKm);
+    if (k.km == null) { box.textContent = '—'; return; }
+    box.innerHTML = esc(k.km) + ' km <small>(' + TE(k.source === 'road' ? 'gps_km_road' : 'gps_km_straight') + ')</small>';
+    draft.gpsKm = k.km; draft.gpsKmSource = k.source;
+    if (navigator.onLine && k.source !== 'road' && !draft._roadAsked && p.startGps && end) {
+      draft._roadAsked = true;
+      VenusAPI.post({ action: 'gpsRoadKm', startGps: p.startGps, endGps: end }, { silentLoader: true, noPrompt: true }).then(function (r) {
+        if (r && r.ok && r.source === 'road') { draft.roadKm = r.km; paintGpsKm(); }
+      }).catch(function () {});
+    }
+  }
+  function billAttachHtml() {
+    var a = draft.billAttachment;
+    return '<div class="lab">' + TE('bill_attach_lab') + '</div><div class="attach-row" id="attachRow">' +
+      (a ? '<span class="pill ok">🧾 ' + esc(a.name || 'bill') + '</span> <button type="button" class="btn ghost sm" id="attReplace">' + TE('bill_attach_replace') + '</button> <button type="button" class="btn ghost sm" id="attRemove">' + TE('bill_attach_remove') + '</button>'
+         : '<button type="button" class="btn ghost" id="attPick">' + TE('bill_attach_btn') + '</button>') +
+      '<input id="attFile" type="file" accept="image/*,application/pdf" hidden></div>';
+  }
+  function repaintAttach() { var row = $('attachRow'); if (!row) return; var tmp = document.createElement('div'); tmp.innerHTML = billAttachHtml(); row.replaceWith(tmp.querySelector('#attachRow')); bindBillAttach(); }
+  function bindBillAttach() {
+    var pick = $('attPick') || $('attReplace'), file = $('attFile'), rm = $('attRemove');
+    if (pick && file) pick.onclick = function () { file.click(); };
+    if (file) file.onchange = function () {
+      var f = file.files[0]; file.value = '';
+      if (!f) return;
+      var chk = T19 ? T19.attachmentCheck(draft.mode, f) : { ok: true };
+      if (!chk.ok) { toast(T(chk.reason === 'big' ? 'bill_attach_pdf_big' : 'bill_attach_type')); return; }
+      var rd = new FileReader();
+      rd.onload = function () {
+        var store = function (dataUrl) {
+          draft.billAttachment = { name: f.name, mime: chk.pdf ? 'application/pdf' : 'image/jpeg', dataUrl: dataUrl, uploading: true };
+          repaintAttach();
+          if (!navigator.onLine) return;
+          VenusAPI.post({ action: 'uploadAttachment', dataUrl: dataUrl, name: f.name, date: (draft.capturedAt || B.today || '').slice(0, 10), clientId: 'at-' + uuid() }, { silentLoader: true })
+            .then(function (r) { if (r && r.ok && draft.billAttachment) { draft.billAttachment.url = r.url; draft.billAttachment.id = r.id; draft.billAttachment.uploading = false; repaintAttach(); } })
+            .catch(function () {});
+        };
+        if (chk.pdf) { store(rd.result); return; }
+        var img = new Image();
+        img.onload = function () {
+          var k = Math.min(1, PHOTO_MAX_PX / Math.max(img.width, img.height)), c = document.createElement('canvas');
+          c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+          var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+          store(c.toDataURL('image/jpeg', PHOTO_JPEG_Q));
+        };
+        img.onerror = function () { toast(T('bill_attach_type')); };
+        img.src = rd.result;
+      };
+      rd.readAsDataURL(f);
+    };
+    if (rm) rm.onclick = function () { draft.billAttachment = null; repaintAttach(); };
+  }
+
+  // ======================= v19: GPS place auto-fill (Start = From, End = To) =======================
+  var T19 = window.VenusTrip19 || null;
+  /** Silent GPS fix: resolves null instead of rejecting (never blocks Start/End). */
+  function silentGps(timeoutMs) {
+    return new Promise(function (ok) {
+      if (!navigator.geolocation) { ok(null); return; }
+      var done = false, timer = setTimeout(function () { if (!done) { done = true; ok(null); } }, (timeoutMs || 12000) + 500);
+      navigator.geolocation.getCurrentPosition(function (p) {
+        if (done) return; done = true; clearTimeout(timer);
+        ok({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy), time: istNow() });
+      }, function () { if (done) return; done = true; clearTimeout(timer); ok(null); }, { enableHighAccuracy: true, timeout: timeoutMs || 12000, maximumAge: 0 });
+    });
+  }
+  function placeChipHtml(which) {
+    return '<span class="gps-chip hide" id="chip_' + which + '"></span><button type="button" class="gps-refresh" id="ref_' + which + '" aria-label="' + TE('gps_refresh') + '" title="' + TE('gps_refresh') + '">⟳</button>';
+  }
+  function setChip(which, source) {
+    var c = $('chip_' + which); if (!c) return;
+    if (!source) { c.classList.add('hide'); return; }
+    c.classList.remove('hide');
+    c.textContent = source === 'manual' ? T('gps_manual_chip') : T('gps_auto_chip');
+    c.classList.toggle('manual', source === 'manual');
+  }
+  /** Auto-fill a place input from live GPS. which: 'start' | 'end'. silent = no blocking, no toast on failure. */
+  function autofillPlace(which, opts) {
+    opts = opts || {};
+    var inputId = which === 'start' ? 'startPlace' : 'endPlace';
+    var input = $(inputId); if (!input) return Promise.resolve(null);
+    var stateKey = which + 'PlaceSource';
+    var c = $('chip_' + which);
+    if (c && T19 && T19.mayAutofill({ source: draft[stateKey], value: input.value }, opts.refresh)) { c.classList.remove('hide'); c.textContent = T('gps_finding'); }
+    return silentGps(opts.timeoutMs || 12000).then(function (g) {
+      input = $(inputId); if (!input) return null;
+      if (!g) {
+        if (c && !input.value) { c.classList.remove('hide'); c.textContent = T('gps_unavailable'); }
+        draft[which + 'GpsState'] = 'unavailable';
+        return null;
+      }
+      draft[which + 'GpsLive'] = g;
+      if (which === 'start' && !draft.startGps) draft.startGps = g;
+      if (which === 'end') draft.endGpsLive = g;
+      var apply = function (place, source) {
+        input = $(inputId); if (!input) return;
+        if (T19 && !T19.mayAutofill({ source: draft[stateKey], value: input.value }, opts.refresh)) { setChip(which, 'manual'); return; }
+        input.value = place; draft[inputId] = place; draft[stateKey] = 'auto';
+        setChip(which, 'auto');
+      };
+      var fallback = T19 ? T19.nearText(g) : ('Near ' + g.lat + ', ' + g.lng);
+      if (!navigator.onLine) { apply(fallback, 'coords'); return g; }
+      return VenusAPI.post({ action: 'resolvePlace', gps: g }, { silentLoader: true, noPrompt: true }).then(function (r) {
+        if (r && r.ok && r.place) apply(r.place, r.source); else apply(fallback, 'coords');
+        return g;
+      }).catch(function () { apply(fallback, 'coords'); return g; });
+    });
+  }
+  function bindPlaceChip(which) {
+    var inputId = which === 'start' ? 'startPlace' : 'endPlace';
+    var input = $(inputId), ref = $('ref_' + which);
+    if (input) input.addEventListener('input', function () { draft[inputId] = input.value; draft[which + 'PlaceSource'] = input.value.trim() ? 'manual' : ''; setChip(which, input.value.trim() ? 'manual' : ''); });
+    if (ref) ref.onclick = function () { autofillPlace(which, { refresh: true }); };
+  }
+  function ownVehicleDraft() { var m = draft.vehicle || draft.mode; return m === 'Bike' || m === 'Car'; }
+
+  // ======================= v19 batch 2: sync "Needs your fix" card, company picker, tickets, bus, petrol =======================
+  /** Home: permanent sync errors as "Needs your fix" (opens the entry's form); PIN-gated waiting items ask for the PIN. */
+  function paintFixCards() {
+    var host = $('fixHost'); if (!host || !window.VenusSync || !VenusSync.counts) return;
+    VenusSync.counts().then(function (c) {
+      host = $('fixHost'); if (!host) return;
+      var fix = c.rows.filter(function (r) { return r.status === 'fix'; });
+      var pin = VenusSync.needPin && c.waiting ? '<div class="banner warn" id="pinSync">🔒 ' + TE('pin_to_sync', { n: c.waiting }) + ' <button type="button" class="btn navy sm" id="pinSyncBtn">' + TE('pin_to_sync_btn') + '</button></div>' : '';
+      host.innerHTML = pin + (fix.length ? '<div class="card fix-card" id="fixCard"><h2>⚠️ ' + TE('fix_title') + ' (' + fix.length + ')</h2><div class="hint">' + TE('fix_hint') + '</div><div class="list">' +
+        fix.map(function (r) {
+          var b = r.body || {}, x = b.expense || b.trip || {};
+          var what = (x.type || x.mode || x.vehicle) ? modeL(x.type || x.mode || x.vehicle) : I.label('act_', r.action);
+          var amt = x.amount ? ' · ' + inr(x.amount) : '';
+          var canFix = /^(submitTrip|submitExpense|startTrip)$/.test(r.action);
+          return '<div class="item" style="display:block"><b>' + esc(what) + esc(amt) + '</b><small>' + esc(hhmm(x.capturedAt || '') || '') + (r.lastError ? ' · ' + esc(r.lastError) : '') + '</small>' +
+            '<div style="display:flex;gap:6px;margin-top:6px">' + (canFix ? '<button type="button" class="btn lime sm" data-fix="' + esc(r.clientId) + '">' + TE('fix_open') + '</button>' : '') +
+            '<button type="button" class="btn ghost sm" data-fixdel="' + esc(r.clientId) + '">' + TE('fix_discard') + '</button></div></div>';
+        }).join('') + '</div></div>' : '');
+      var pb = $('pinSyncBtn');
+      if (pb) pb.onclick = function () { VenusAPI.pinFlow(VenusSync.needPin).then(function () { VenusSync.needPin = false; return VenusSync.run({ force: true }); }).then(paintFixCards).catch(function () {}); };
+      host.onclick = function (ev) {
+        var f = ev.target.closest('[data-fix]'), d = ev.target.closest('[data-fixdel]');
+        if (f) { var item = fix.filter(function (r) { return r.clientId === f.getAttribute('data-fix'); })[0]; if (item) openFix(item); }
+        if (d && confirm(T('fix_discard_confirm'))) VenusSync.resolveFix(d.getAttribute('data-fixdel')).then(paintFixCards);
+      };
+    }).catch(function () {});
+  }
+  /** Open the failed entry in its own form (same client id: a re-save replaces the queue item, success removes it). */
+  function openFix(item) {
+    var b = item.body || {};
+    if (item.action === 'submitExpense') {
+      var x = b.expense || {}, typ = /^extra$/i.test(x.type) || x.type === 'Food' ? 'Other' : x.type;
+      B._fixDraft = { clientId: b.clientId, fixOf: item.clientId, capturedAt: x.capturedAt || istNow(), mode: typ, amount: x.amount || '', payMode: x.payMode, notes: x.description || x.notes || '',
+        evLocation: x.evLocation, evUnits: x.evUnits, daState: x.daState, litres: x.litres, billPhoto: x.billPhoto || null };
+    } else if (item.action === 'submitTrip') {
+      var t = b.trip || {};
+      B._fixDraft = { clientId: b.clientId || t.clientId, fixOf: item.clientId, capturedAt: t.capturedAt || istNow(), mode: t.mode, startPlace: t.startPlace || '', endPlace: t.endPlace || '',
+        customerName: (t.customer && t.customer.name) || '', customerPlace: (t.customer && t.customer.place) || '', customerPhone: '', customerEmail: '', amount: t.amount || '',
+        billPhoto: t.billPhoto || null, companyId: t.companyId || '', companyName: t.companyName || '', oneStartGps: t.startGps || null };
+    } else if (item.action === 'startTrip') {
+      var s0 = b.trip || {};
+      B._fixDraft = { clientId: uuid(), startClientId: item.clientId, fixOf: item.clientId, capturedAt: istNow(), mode: s0.vehicle, startPlace: s0.startPlace || '', companyId: s0.companyId || '', companyName: s0.companyName || '' };
+    }
+    go('trip');
+  }
+
+  // ---- company (Master Customers) picker: built-ins always on top, type-ahead over name + place, cached in IndexedDB (works offline)
+  var COMP = null;
+  var BUILTIN_COMPANIES = [{ id: 'INT-OFFICE', label: 'Office / Internal', name: 'Office / Internal', builtin: true },
+    { id: 'INT-TRAVEL', label: 'Travel only (no customer visit)', name: 'Travel only (no customer visit)', builtin: true },
+    { id: 'INT-TRAINING', label: 'Training', name: 'Training', builtin: true }];
+  function travelMode(m) { return /^(Bike|Car|Auto|Taxi|Bus|Train|Flight)$/.test(String(m || '')); }
+  function ticketMode(m) { return /^(Bus|Train|Flight)$/.test(String(m || '')); }
+  function compIndex(list) {
+    var seen = {}, out = [];
+    BUILTIN_COMPANIES.concat(list || []).forEach(function (c) {
+      if (!c || !c.id || seen[c.id]) return; seen[c.id] = 1;
+      var builtin = c.builtin || /^INT-/.test(c.id);
+      out.push({ id: c.id, label: c.label || c.name, name: c.name || c.label, place: c.place || '', builtin: builtin, hay: (String(c.name || c.label || '') + ' ' + String(c.place || '')).toLowerCase() });
+    });
+    return out;
+  }
+  function loadCompanies(force) {
+    if (COMP && !force && Date.now() - COMP.at < 6 * 3600000) return Promise.resolve(COMP);
+    var fromCache = VenusDB.get('companies').catch(function () { return null; });
+    return fromCache.then(function (c) {
+      if (c && c.list) COMP = { at: c.at || 0, list: compIndex(c.list), required: c.required !== false, cached: true };
+      var fresh = COMP && Date.now() - COMP.at < 6 * 3600000 && !force;
+      if (fresh) return COMP;
+      var net = VenusAPI.post({ action: 'masterCompanies' }, { silentLoader: true, noPrompt: true }).then(function (r) {
+        if (r && r.ok && r.companies) {
+          VenusDB.set('companies', { at: Date.now(), list: r.companies, required: !!r.required }).catch(function () {});
+          COMP = { at: Date.now(), list: compIndex(r.companies), required: !!r.required, cached: false };
+        }
+        return COMP || { at: 0, list: compIndex([]), required: true, offline: true };
+      }).catch(function () { return COMP || { at: 0, list: compIndex([]), required: true, offline: true }; });
+      return COMP ? (net.catch(function () {}), COMP) : net; // cached copy at once; the network refresh runs in the background
+    });
+  }
+  function companySearchLocal(list, q, limit) {
+    var words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var rows = list.filter(function (c) { return !c.builtin; });
+    var hits = words.length ? rows.filter(function (c) { return words.every(function (w) { return c.hay.indexOf(w) >= 0; }); }) : rows;
+    if (words.length) hits.sort(function (a, b) { var pa = a.hay.indexOf(words[0]) === 0 ? 0 : 1, pb = b.hay.indexOf(words[0]) === 0 ? 0 : 1; return pa - pb || String(a.name).localeCompare(String(b.name)); });
+    return { total: hits.length, rows: hits.slice(0, limit || 40) };
+  }
+  function companyMissing() {
+    if (!travelMode(draft.mode || draft.vehicle) || draft.companyId) return false;
+    return !COMP || COMP.required !== false;
+  }
+  function paintCompanyHost() {
+    var host = $('companyHost'); if (!host) return;
+    if (!travelMode(draft.mode || draft.vehicle)) { host.innerHTML = ''; return; }
+    host.innerHTML = '<div class="lab">🏢 ' + TE('company') + '</div><button type="button" class="company-field' + (draft.companyId ? ' set' : '') + '" id="companyBtn">' +
+      (draft.companyId ? '<b>' + esc(draft.companyName || draft.companyId) + '</b>' + (draft.companyPlace ? '<small>' + esc(draft.companyPlace) + '</small>' : '') : '<span>' + TE('company_pick') + '</span>') + '<i>›</i></button>';
+    $('companyBtn').onclick = openCompanyPicker;
+    loadCompanies();
+  }
+  function openCompanyPicker() {
+    var old = $('cpick'); if (old) old.remove();
+    var d = document.createElement('div'); d.id = 'cpick'; d.className = 'cpick'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+    d.innerHTML = '<div class="cpick-head"><button type="button" class="rs-close" id="cpClose" aria-label="' + TE('back') + '">←</button><input id="cpQ" type="search" autocomplete="off" placeholder="' + TE('company_search') + '"></div>' +
+      '<div class="cpick-body" id="cpBody"><div class="hint">' + TE('loading') + '</div></div>';
+    document.body.appendChild(d);
+    var close = function () { d.remove(); };
+    $('cpClose').onclick = close;
+    var q = $('cpQ');
+    setTimeout(function () { try { q.focus(); } catch (e) {} }, 50);
+    var paint = function () {
+      var c = COMP || { list: compIndex([]) };
+      var res = companySearchLocal(c.list, q.value, 40);
+      var row = function (x) { return '<button type="button" class="cp-row' + (x.id === draft.companyId ? ' on' : '') + '" data-cid="' + esc(x.id) + '"><b>' + esc(x.label || x.name) + '</b>' + (x.place ? '<small>' + esc(x.place) + '</small>' : '') + '</button>'; };
+      $('cpBody').innerHTML = (c.offline || c.cached && !navigator.onLine ? '<div class="hint">📴 ' + TE('company_offline') + '</div>' : '') +
+        '<div class="cp-sec">' + TE('company_general') + '</div>' + c.list.filter(function (x) { return x.builtin; }).map(row).join('') +
+        '<div class="cp-sec">' + TE('company_list', { n: c.list.filter(function (x) { return !x.builtin; }).length }) + '</div>' +
+        (res.rows.length ? res.rows.map(row).join('') : '<div class="hint">' + TE('company_none') + '</div>') +
+        (res.total > res.rows.length ? '<div class="hint">' + TE('company_more', { n: res.total }) + '</div>' : '');
+    };
+    var tmr = null;
+    q.oninput = function () { clearTimeout(tmr); tmr = setTimeout(paint, 60); };
+    $('cpBody').onclick = function (ev) {
+      var b = ev.target.closest('[data-cid]'); if (!b) return;
+      var x = (COMP ? COMP.list : compIndex([])).filter(function (c) { return c.id === b.getAttribute('data-cid'); })[0]; if (!x) return;
+      draft.companyId = x.id; draft.companyName = x.name; draft.companyPlace = x.place || '';
+      close(); paintCompanyHost(); haptic(10);
+    };
+    loadCompanies().then(paint, paint);
+  }
+
+  // ---- company-booked tickets (engineer cards), company-booked bus, one-step GPS km
+  function busToggleHtml() {
+    return '<label class="f ongoing-row"><input type="checkbox" id="cbBus"' + (draft.companyBooked ? ' checked' : '') + '><span>🏢 ' + TE('company_booked_bus') + '</span></label>' +
+      '<div class="hint" id="cbBusHint"' + (draft.companyBooked ? '' : ' hidden') + '>' + TE('company_booked_hint') + '</div>';
+  }
+  function applyCompanyBooked() {
+    var on = !!draft.companyBooked;
+    if ($('billWrap')) $('billWrap').hidden = on;
+    if ($('payWrap')) $('payWrap').hidden = on;
+    if ($('cbBusHint')) $('cbBusHint').hidden = !on;
+    if ($('cbBus')) $('cbBus').checked = on;
+  }
+  function bindBusToggle() {
+    var c = $('cbBus'); if (!c) return;
+    c.onchange = function () { draft.companyBooked = c.checked; if (!c.checked && !draft.ticketClaim) draft.ticketId = ''; applyCompanyBooked(); paintTicketLink(); };
+    applyCompanyBooked();
+  }
+  function paintTicketLink() {
+    var h = $('ticketLinked'); if (!h) return;
+    h.innerHTML = draft.ticketId ? '<div class="banner info">🎫 ' + TE('ticket_linked', { id: draft.ticketId }) + ' <button type="button" class="btn ghost sm" id="tkUnlink">' + TE('ticket_unlink') + '</button></div>' : '';
+    var u = $('tkUnlink'); if (u) u.onclick = function () { draft.ticketId = ''; draft.ticketClaim = false; draft.companyBooked = false; applyCompanyBooked(); paintTicketLink(); };
+  }
+  function loadTicketCards(mode) {
+    var host = $('ticketHost'); if (!host || !navigator.onLine) return;
+    VenusAPI.post({ action: 'myTickets', date: (draft.capturedAt || B.today || '').slice(0, 10), mode: mode }, { silentLoader: true, noPrompt: true }).then(function (r) {
+      host = $('ticketHost'); if (!host || !r || !r.ok || !(r.tickets || []).length) return;
+      host.innerHTML = '<div class="lab">🎫 ' + TE('tickets_for_you') + '</div>' + r.tickets.map(function (k) {
+        return '<div class="item ticket-card" style="display:block"><b>' + esc(modeL(k.mode)) + ' · ' + esc(k.from || '—') + ' → ' + esc(k.to || '—') + '</b><small>' + esc(k.date) + (k.pnr ? ' · PNR ' + esc(k.pnr) : '') + ' · ' + esc(k.bookedByLabel || '') + '</small>' +
+          '<div class="hint">' + TE('ticket_share', { a: k.share }) + '</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' +
+          '<button type="button" class="btn lime sm" data-tku="' + esc(k.id) + '">' + TE('ticket_use') + '</button>' +
+          (k.canClaimFull ? '<button type="button" class="btn navy sm" data-tkc="' + esc(k.id) + '">' + TE('ticket_claim_full', { a: k.total }) + '</button>' : '') + '</div></div>';
+      }).join('') + '<div id="ticketLinked"></div>';
+      paintTicketLink();
+      host.onclick = function (ev) {
+        var u = ev.target.closest('[data-tku]'), c = ev.target.closest('[data-tkc]'); if (!u && !c) return;
+        var id = (u || c).getAttribute(u ? 'data-tku' : 'data-tkc');
+        var k = r.tickets.filter(function (x) { return x.id === id; })[0]; if (!k) return;
+        draft.ticketId = k.id;
+        ['startPlace', 'endPlace'].forEach(function (f, i) { var el = $(f), v = i ? k.to : k.from; if (el && v && (!el.value || draft[f + 'Source'] !== 'manual')) { el.value = v; draft[f] = v; } });
+        if (u) { draft.companyBooked = true; draft.ticketClaim = false; draft.amount = ''; }
+        else { draft.companyBooked = false; draft.ticketClaim = true; draft.amount = String(k.total); if ($('amount')) $('amount').value = draft.amount; draft.amountEdited = false; }
+        applyCompanyBooked(); paintTicketLink(); haptic(10);
+      };
+    }).catch(function () {});
+  }
+  /** One-step travel form (no Trip Start): start GPS captured when the form opens; GPS km shown; tickets / company-booked bus. */
+  function oneStepExtras(area) {
+    var m = draft.mode;
+    var top = '<div class="gpskm" id="gpsKmOne"><small>' + TE('gps_km_label') + '</small><b id="gpsKmOneVal">—</b> <button type="button" class="gps-refresh" id="gpsKmRef" aria-label="' + TE('gps_refresh') + '">⟳</button><div class="hint">' + TE('gps_km_oneshot') + '</div></div>' +
+      (ticketMode(m) ? '<div id="ticketHost"></div>' : '') + (m === 'Bus' ? busToggleHtml() : '');
+    area.insertAdjacentHTML('afterbegin', top);
+    if (/^(Auto|Taxi)$/.test(m) && $('submitTrip')) { $('submitTrip').insertAdjacentHTML('beforebegin', billAttachHtml()); bindBillAttach(); }
+    if (m === 'Bus') bindBusToggle();
+    if (ticketMode(m)) loadTicketCards(m);
+    var paint = function (now) {
+      var el = $('gpsKmOneVal'); if (!el || !T19) return false;
+      var k = T19.gpsKm(draft.oneStartGps, now, null);
+      el.innerHTML = k.km == null ? '—' : esc(k.km) + ' km <small>(' + TE('gps_km_straight') + ')</small>';
+      return true;
+    };
+    var startedFor = draft.clientId;
+    (draft.oneStartGps ? Promise.resolve(draft.oneStartGps) : silentGps(8000)).then(function (g) {
+      if (draft.clientId !== startedFor) return;
+      if (g && !draft.oneStartGps) draft.oneStartGps = g;
+      paint(g);
+      var ref = $('gpsKmRef');
+      if (ref) ref.onclick = function () { silentGps(8000).then(function (n) { if (!draft.oneStartGps && n) { draft.oneStartGps = n; } else if (n) { draft.endGpsLive = n; } paint(n); }); };
+      var iv = setInterval(function () {
+        if (!$('gpsKmOneVal') || draft.clientId !== startedFor) { clearInterval(iv); return; }
+        silentGps(8000).then(function (n) { if (n) { draft.endGpsLive = n; paint(n); } });
+      }, 30000);
+    });
+  }
+  /** Petrol: no customer fields; place filled silently from GPS as "Fuel station"; litres OR amount; bill photo kept. */
+  function petrolForm(area) {
+    draft.fuelPlace = draft.fuelPlace || T('fuel_station');
+    area.innerHTML = '<div class="hint" id="fuelPlaceHint">📍 ' + esc(draft.fuelPlace) + '</div>' +
+      '<div class="row"><label class="f"><span>' + TE('amount_numbers') + '</span><input id="amount" inputmode="decimal" value="' + esc(draft.amount || '') + '"></label>' +
+      '<label class="f"><span>' + TE('litres') + '</span><input id="litres" inputmode="decimal" value="' + esc(draft.litres || '') + '"></label></div>' +
+      '<div class="hint">' + TE('petrol_hint') + '</div>' +
+      '<div class="lab">' + TE('bill_photo') + '</div><div class="photo"><button class="cam" type="button" id="camBill">📷 ' + TE('take_photo') + '</button><input id="fileBill" type="file" accept="image/*" capture="environment" hidden><div id="thumbBill"></div></div>' +
+      payModeHtml() + '<button class="btn lime" id="submitTrip">' + TE('save_expense') + '</button>';
+    ['amount', 'litres'].forEach(function (k) { var el = $(k); el.oninput = function () { var v = T19 ? T19.numbersOnly(el.value) : el.value; if (v !== el.value) el.value = v; draft[k] = v; }; });
+    $('camBill').onclick = function () { takePhoto('bill'); };
+    $('fileBill').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'bill', 'file-fallback'); this.value = ''; });
+    bindPayMode(); renderThumbs();
+    var forId = draft.clientId;
+    silentGps(10000).then(function (g) {
+      if (!g || draft.clientId !== forId) return;
+      draft.fuelGps = g;
+      if (!navigator.onLine) return;
+      return VenusAPI.post({ action: 'resolvePlace', gps: g }, { silentLoader: true, noPrompt: true }).then(function (r) {
+        if (r && r.ok && r.place && draft.clientId === forId) { draft.fuelPlace = T('fuel_station') + ' · ' + r.place; var h = $('fuelPlaceHint'); if (h) h.textContent = '📍 ' + draft.fuelPlace; }
+      });
+    }).catch(function () {});
+    $('submitTrip').onclick = function () {
+      var a = String(draft.amount || '').trim(), l = String(draft.litres || '').trim();
+      if (!a && !l) { toast(T('petrol_need')); return; }
+      var body = { action: 'submitExpense', clientId: draft.clientId || uuid(), expense: { type: 'Petrol', amount: a, litres: l, payMode: draft.payMode || 'Own money',
+        to: draft.fuelPlace || 'Fuel station', place: draft.fuelPlace || 'Fuel station', gps: draft.fuelGps || null, capturedAt: draft.capturedAt || istNow(), billPhoto: photoRef(draft.billPhoto) } };
+      if (draft.fixOf) body.fixOf = draft.fixOf;
+      sendOrQueue('submitExpense', body).then(function (res) {
+        var r = res.result || res;
+        if (r && r.ok) { if (body.fixOf) VenusSync.resolveFix(body.fixOf).catch(function () {}); toast(!a ? T('petrol_amount_missing') : T('saved_amt', { a: inr(r.charge || r.amount) })); go('home'); boot(); }
+        else if (res.queued) { toast(T('saved_offline')); go('home'); }
+        else toast(((r && r.errors) || [T('not_saved')]).join('\n'));
+      }).catch(function (e) { toast(e.message); });
+    };
+  }
+
   function viewStart() {
     draft.vehicle = draft.vehicle || draft.mode || 'Bike';
     draft.capturedAt = draft.capturedAt || istNow();
+    var own = ownVehicleDraft();
     app.innerHTML = '<div class="card"><h2>' + TE('step1_title', { m: modeL(draft.vehicle) }) + '</h2>' +
       '<div class="hint">' + TE('locked_time', { t: draft.capturedAt }) + '</div>' +
-      '<label class="f"><span>' + TE('opening_odo') + '</span><input id="openingOdo" inputmode="decimal" value="' + esc(draft.openingOdo || '') + '"></label>' +
-      '<div class="lab">' + TE('opening_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camOpen">📷 ' + TE('opening_photo_btn') + '</button><input id="fileOpen" type="file" accept="image/*" capture="environment" hidden><div id="thumbOpen"></div></div>' +
-      '<label class="f"><span>' + TE('start_place') + '</span><input id="startPlace" value="' + esc(draft.startPlace || '') + '"></label>' +
-      '<label class="f"><span>' + TE('destination') + '</span><input id="endPlace" value="' + esc(draft.endPlace || '') + '"></label>' +
-      '<div class="hint">' + TE('gps_required') + '</div>' +
+      '<div id="companyHost"></div>' +
+      (own ? '<label class="f"><span>' + TE('opening_odo') + '</span><input id="openingOdo" inputmode="decimal" value="' + esc(draft.openingOdo || '') + '"></label>' +
+      '<div class="lab">' + TE('opening_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camOpen">📷 ' + TE('opening_photo_btn') + '</button><input id="fileOpen" type="file" accept="image/*" capture="environment" hidden><div id="thumbOpen"></div></div>' : '') +
+      '<label class="f"><span>' + TE('start_place') + placeChipHtml('start') + '</span><input id="startPlace" value="' + esc(draft.startPlace || '') + '"></label>' +
+      (own ? '<div class="hint">' + TE('gps_required') + '</div>' : '') +
       '<label class="f ongoing-row"><input type="checkbox" id="ongoingNew"' + (draft.ongoing ? ' checked' : '') + '><span>🌙 ' + TE('ongoing_label') + '</span></label><div class="hint">' + TE('ongoing_hint') + '</div>' +
-      '<button class="btn navy" id="saveStart" style="margin-top:14px">' + TE('save_trip_temp') + '</button>' +
+      '<button class="btn navy" id="saveStart" style="margin-top:14px">' + TE('trip_start_btn') + '</button>' +
       '<button class="btn ghost" id="back" style="margin-top:8px">' + TE('back') + '</button></div>';
-    $('camOpen').onclick = function () { takePhoto('open'); };
-    $('fileOpen').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'open', 'file-fallback'); this.value = ''; });
-    $('openingOdo').oninput = function () { draft.openingOdo = this.value; };
-    $('startPlace').oninput = function () { draft.startPlace = this.value; };
-    $('endPlace').oninput = function () { draft.endPlace = this.value; };
+    if (own) {
+      $('camOpen').onclick = function () { takePhoto('open'); };
+      $('fileOpen').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'open', 'file-fallback'); this.value = ''; });
+      $('openingOdo').oninput = function () { draft.openingOdo = T19 ? T19.numbersOnly(this.value) : this.value; if (this.value !== draft.openingOdo) this.value = draft.openingOdo; };
+    }
     $('ongoingNew').onchange = function () { draft.ongoing = this.checked; };
     $('back').onclick = function () { go('trip'); };
     $('saveStart').onclick = saveStart;
+    paintCompanyHost();
+    bindPlaceChip('start');
+    setChip('start', draft.startPlaceSource);
+    if (!draft.startPlace) autofillPlace('start');
     renderThumbs();
+  }
+
+  // ======================= v19: running-trip bottom sheet (after Trip Start) =======================
+  function closeRunningSheet() { var s = $('runSheet'); if (s) s.remove(); }
+  function showRunningSheet() {
+    closeRunningSheet();
+    var p = B.pendingTrip; if (!p) return;
+    var wrap = document.createElement('div'); wrap.id = 'runSheet'; wrap.className = 'runsheet';
+    var planned = p.plannedDestination || '';
+    wrap.innerHTML = '<div class="panel" role="dialog" aria-modal="true" aria-label="' + TE('running_title') + '">' +
+      '<div class="rs-head"><h2>🟢 ' + TE('running_title') + '</h2><button type="button" class="rs-close" id="rsClose" aria-label="' + TE('close_min') + '">✕</button></div>' +
+      '<div class="hint">' + TE('running_started', { t: hhmm(p.startedAt), m: modeL(p.vehicle) }) + (p.local ? ' · ⏳' : '') + '</div>' +
+      '<div class="list"><div class="item"><div><small>' + TE('running_start_place') + '</small><b>' + esc(p.startLocation || '—') + '</b></div>' +
+      ((p.vehicle === 'Bike' || p.vehicle === 'Car') && p.openingOdo !== '' && p.openingOdo != null ? '<div style="text-align:right"><small>Odo</small><b>' + esc(p.openingOdo) + ' km</b></div>' : '') + '</div></div>' +
+      '<label class="f"><span>' + TE('planned_dest') + '</span><input id="rsDest" value="' + esc(planned) + '"></label>' +
+      '<button class="btn ghost" id="rsSaveDest">' + TE('planned_dest_save') + '</button>' +
+      '<button class="btn lime" id="rsEnd" style="margin-top:10px">' + TE('end_trip_btn') + '</button>' +
+      '<button class="btn ghost" id="rsMin" style="margin-top:8px">' + TE('close_min') + '</button></div>';
+    document.body.appendChild(wrap);
+    $('rsClose').onclick = closeRunningSheet;
+    $('rsMin').onclick = closeRunningSheet;
+    $('rsEnd').onclick = function () { closeRunningSheet(); go('end'); };
+    $('rsSaveDest').onclick = function () {
+      var v = ($('rsDest').value || '').trim();
+      p.plannedDestination = v;
+      // v19: planned destination is kept on the phone and sent with the End (submitTrip); no re-save of the Start.
+      VenusDB.set('plannedDest', { key: p.clientId || p.startedAt || '', value: v }).catch(function () {});
+      if (p.local) VenusDB.set('localTrip', p).catch(function () {});
+      toast(T('planned_saved'));
+    };
   }
 
   function viewEnd() {
@@ -440,19 +951,44 @@
     if (!p) { app.innerHTML = '<div class="card"><div class="banner warn">' + TE('no_saved_trip') + '</div><button class="btn ghost" id="back">' + TE('back') + '</button></div>'; $('back').onclick = function () { go('home'); }; return; }
     if (draft.startClientId) draft = {}; // v13: never reuse the Start draft (its id and time) for End
     draft.mode = p.vehicle; draft.clientId = draft.clientId || ('en-' + uuid()); draft.capturedAt = draft.capturedAt || istNow();
-    draft.startPlace = p.startLocation || draft.startPlace; draft.endPlace = p.destination || draft.endPlace;
-    app.innerHTML = '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(p.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(p.vehicle)) + ' · ' + TE('opening_km', { n: p.openingOdo }) + '</small>' + tripOngoingHtml(p) + '</div>' +
+    draft.startPlace = p.startLocation || draft.startPlace;
+    var own = p.vehicle === 'Bike' || p.vehicle === 'Car';
+    var autoTaxi = /^(Auto|Taxi)$/.test(p.vehicle);
+    if (!draft.endPlace || draft.endPlaceSource !== 'manual') draft.endPlace = '';
+    app.innerHTML = '<div class="banner trip"><b>' + TE('trip_started_at', { t: hhmm(p.startedAt) }) + '</b><small style="color:#cbd5e1">' + esc(modeL(p.vehicle)) + (own ? ' · ' + TE('opening_km', { n: p.openingOdo }) : '') + (p.startLocation ? ' · ' + esc(p.startLocation) : '') + '</small>' + tripOngoingHtml(p) + '</div>' +
       '<div class="card"><h2>' + TE('step2_title') + '</h2>' +
-      '<label class="f"><span>' + TE('closing_odo') + '</span><input id="closingOdo" inputmode="decimal" value="' + esc(draft.closingOdo || '') + '"></label>' +
-      '<div class="lab">' + TE('closing_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camClose">📷 ' + TE('closing_photo_btn') + '</button><input id="fileClose" type="file" accept="image/*" capture="environment" hidden><div id="thumbClose"></div></div>' +
+      (p.companyName ? '<div class="hint company-line">🏢 ' + TE('company') + ': <b>' + esc(p.companyName) + '</b></div>' : '') +
+      (ticketMode(p.vehicle) ? '<div id="ticketHost"></div>' : '') +
+      (p.vehicle === 'Bus' ? busToggleHtml() : '') +
+      (own ? '<label class="f"><span>' + TE('closing_odo') + '</span><input id="closingOdo" inputmode="decimal" value="' + esc(draft.closingOdo || '') + '"><div class="hint" id="odoLive"></div></label>' +
+      '<div class="lab">' + TE('closing_photo_lab') + '</div><div class="photo"><button class="cam" type="button" id="camClose">📷 ' + TE('closing_photo_btn') + '</button><input id="fileClose" type="file" accept="image/*" capture="environment" hidden><div id="thumbClose"></div></div>' : '') +
+      (!own ? '<div class="gpskm" id="gpsKmBox"><small>' + TE('gps_km_label') + '</small><b id="gpsKmVal">—</b></div>' : '') +
       fieldsHtml(true) +
-      '<button class="btn lime" id="submitTrip">' + TE('submit_trip') + '</button>' +
+      (autoTaxi ? billAttachHtml() : '') +
+      '<button class="btn lime" id="submitTrip">' + (p.vehicle === 'Bus' ? '🚌 ' + TE('bus_end_btn') : TE('submit_trip')) + '</button>' +
       '<button class="btn danger" id="cancelTrip" style="margin-top:8px">' + TE('cancel_trip') + '</button></div>';
     bindFields(app, true);
-    $('closingOdo').oninput = function () { draft.closingOdo = this.value; };
-    $('camClose').onclick = function () { takePhoto('close'); };
-    $('fileClose').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'close', 'file-fallback'); this.value = ''; });
+    bindPlaceChip('end');
+    setChip('end', draft.endPlaceSource);
+    if (own) {
+      $('closingOdo').oninput = function () { this.value = T19 ? T19.numbersOnly(this.value) : this.value; draft.closingOdo = this.value; paintOdoLive(); };
+      $('camClose').onclick = function () { takePhoto('close'); };
+      $('fileClose').addEventListener('change', function () { if (this.files[0]) ingestFile(this.files[0], 'close', 'file-fallback'); this.value = ''; });
+      paintOdoLive();
+    }
+    if (autoTaxi) bindBillAttach();
+    if (p.vehicle === 'Bus') bindBusToggle();
+    if (ticketMode(p.vehicle)) loadTicketCards(p.vehicle);
     $('submitTrip').onclick = submitPublic;
+    // v19: End captures live GPS as the end place (typed planned destination never overrides GPS; used only if GPS fails)
+    var plannedEnd = p.plannedDestination || '';
+    if (!draft.endPlace) {
+      autofillPlace('end').then(function (g) {
+        var el = $('endPlace');
+        if (!g && el && !el.value && plannedEnd) { el.value = plannedEnd; draft.endPlace = plannedEnd; draft.endPlaceSource = 'planned'; }
+        if (!own) paintGpsKm();
+      });
+    } else if (!own) paintGpsKm();
     $('cancelTrip').onclick = function () {
       if (!confirm(T('cancel_trip_q'))) return;
       var lp = B.pendingTrip;
@@ -469,18 +1005,7 @@
     renderThumbs();
   }
 
-  function viewQueue() {
-    VenusDB.allQueue().then(function (rows) {
-      app.innerHTML = '<div class="card"><h2>' + TE('queue_title') + '</h2>' +
-        '<div class="hint">' + TE(navigator.onLine ? 'queue_online' : 'queue_offline') + '</div>' +
-        '<div class="list">' + (rows.length ? rows.map(function (r) {
-          return '<div class="item"><div><b>' + esc(I.label('act_', r.action)) + '</b><small>' + esc(r.clientId) + (r.lastError ? ' · ' + esc(r.lastError) : '') + '</small></div>' +
-            '<span class="pill ' + (r.status === 'pending' ? 'warn' : r.status === 'error' ? 'bad' : 'ok') + '">' + TE(r.status === 'pending' ? 'q_pending' : r.status === 'error' ? 'q_error' : 'q_done') + '</span></div>';
-        }).join('') : '<div class="hint">' + TE('queue_empty') + '</div>') + '</div>' +
-        '<button class="btn navy" id="retry" style="margin-top:12px">' + TE('retry_sync') + '</button></div>';
-      $('retry').onclick = function () { VenusSync.run().then(function () { toast(T('sync_tried')); viewQueue(); }); };
-    });
-  }
+  // v19: the Queue screen and manual "Sync now" are gone (auto-sync + status chip + "Needs your fix" card on Home). #queue opens Home.
 
   function viewDay() {
     var rec = B.recent || [];
@@ -591,11 +1116,14 @@
   function viewReports() {
     var code = I.get(), t = function (k, p) { return esc(I.t(k, p || null, code)); };
     RP.anchor = RP.anchor || B.today;
-    app.innerHTML = '<div class="card no-print"><h2>📈 ' + t('rep_title') + '</h2><div class="hint">' + t('rep_hint') + '</div>' +
+    app.innerHTML = '<div class="adm-head" id="admHead"><div class="adm-head-row"><button class="adm-back" id="admBack" type="button" aria-label="' + t('back') + '">←</button><div><h2>📈 ' + t('rep_title') + '</h2></div></div></div>' +
+      '<div class="card no-print"><div class="hint">' + t('rep_hint') + '</div>' +
       '<div class="chips rep-periods" id="repPeriods">' + ['week', 'month', 'year'].map(function (p) { return '<button class="chip' + (RP.period === p ? ' on' : '') + '" type="button" data-p="' + p + '">' + t('rep_' + { week: 'week', month: 'month', year: 'year' }[p]) + '</button>'; }).join('') + '</div>' +
       '<div class="rep-nav"><button class="btn ghost" type="button" id="repPrev">' + t('rep_prev') + '</button><b id="repLabel"></b><button class="btn ghost" type="button" id="repNext">' + t('rep_next') + '</button></div></div>' +
       '<div id="repOut"><div class="hint">' + t('brk_loading') + '</div></div>' +
-      '<div class="card no-print"><button type="button" class="btn lime" id="repPdf">📄 ' + t('rep_pdf') + '</button><div id="repPdfOut"></div></div>';
+      '<div class="card no-print brk-actions"><button type="button" class="btn lime" id="repPdf">📄 ' + t('rep_pdf') + '</button><div id="repPdfOut"></div></div><div id="myPdfsHost"></div>';
+    $('admBack').onclick = function () { pressed(this); appBack('home'); };
+    if (window.VenusPdf) VenusPdf.list().then(function (rows) { var h = $('myPdfsHost'); if (h) { h.innerHTML = VenusPdf.myPdfsHtml(rows); VenusPdf.bindMyPdfs(h, function () { viewReports(); }); } });
     var cur = null;
     function show(r, offlineAt) {
       cur = r; $('repLabel').textContent = r.label; $('repNext').disabled = !r.hasNext;
@@ -655,7 +1183,7 @@
     routes = routes || []; if (!routes.length) return '';
     var t = function (k, p) { return esc(I.t(k, p || null, code)); };
     return '<div class="card route-card' + (compact ? ' route-mini' : '') + '"><h2>' + t('route_title') + '</h2>' + routes.map(function (x) {
-      return '<div class="route-row"><div class="route-info"><b class="route-title">' + esc(brkTitle(x, code)) + '</b><small class="route-km">' + esc(kmText(x.km, code)) + (x.time ? ' · ' + esc(x.time) : '') + '</small></div>' +
+      return '<div class="route-row"><div class="route-info"><b class="route-title">' + esc(brkTitle(x, code)) + '</b><small class="route-km">' + esc(kmText(x.km, code)) + (x.time ? ' · ' + esc(x.time) : '') + (x.company ? ' · 🏢 ' + esc(x.company) : '') + '</small></div>' +
         '<button type="button" class="btn ghost route-copy no-print" data-copy="' + esc(routeCopyText(x, code)) + '" aria-label="' + t('route_copy') + '">📋 ' + t('route_copy') + '</button></div>';
     }).join('') + (dist ? '<div class="route-total">' + (dist.known ? t('route_total_km', { n: Math.round(dist.km * 10) / 10 }) : '—') + (dist.unknown ? ' · ' + t('route_km_unknown', { n: dist.unknown }) : '') + '</div>' : '') + '</div>';
   }
@@ -682,12 +1210,17 @@
     });
   }
   /** PDF of one day from the server (same scope as the breakdown). The file is offered as a download AND as a tap-to-open link (iOS standalone apps ignore silent downloads). */
+  /** v19: server PDF bytes -> stored in 'My PDFs' (IndexedDB) -> in-app viewer (never navigates away).
+   *  The inline box shows an "Open PDF" button that re-opens the viewer (user gesture, works in chat webviews). */
   function savePdf(p, box, code) {
-    var bin = atob(p.base64), arr = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    var url = URL.createObjectURL(new Blob([arr], { type: p.mime || 'application/pdf' }));
-    if (box) box.innerHTML = '<a class="btn lime" id="brkPdfLink" href="' + url + '" download="' + esc(p.name) + '" target="_blank" rel="noopener">📄 ' + esc(I.t('brk_pdf_open', null, code)) + ' · ' + esc(p.name) + '</a>';
-    var a = $('brkPdfLink'); if (a) try { a.click(); } catch (e) {}
-    return url;
+    if (!(typeof window !== "undefined" && window.VenusPdf)) { return Promise.resolve(null); }
+    return window.VenusPdf.fromServer(p, 'pdf').then(function (rec) {
+      if (box) {
+        box.innerHTML = '<button type="button" class="btn ghost pdf-open-btn" id="pdfOpenBtn">📄 ' + esc(I.t('brk_pdf_open', null, code)) + ' · ' + esc(rec.name) + '</button>';
+        var ob = $('pdfOpenBtn'); if (ob) ob.onclick = function () { VenusPdf.view(rec); };
+      }
+      return rec;
+    });
   }
   function breakdownHtml(r, code) {
     var t = function (k, p) { return esc(I.t(k, p || null, code)); };
@@ -705,6 +1238,7 @@
         return '<div class="card brk-line' + (x.payer && x.payer.infoOnly ? ' info-only' : '') + '">' +
           '<div class="brk-top"><b class="brk-route">' + esc(brkTitle(x, code)) + '</b><span class="hint">' + esc(x.time || '') + '</span></div>' +
           (x.customer ? '<div class="hint">' + t('brk_customer') + ': ' + esc(x.customer) + '</div>' : '') +
+          (x.company ? '<div class="hint">🏢 ' + t('company') + ': ' + esc(x.company) + '</div>' : '') +
           (o ? '<div class="brk-odo"><span>' + t('brk_odo_start') + ': <b>' + esc(o.start || '—') + '</b></span><span>' + t('brk_odo_end') + ': <b>' + esc(o.end || '—') + '</b></span><span>' + t('brk_km') + ': <b>' + esc(o.km || 0) + '</b></span>' +
             (o.gmapKm ? '<span>' + t('brk_gmap') + ': <b>' + esc(o.gmapKm) + '</b>' + (o.kmCheck ? ' · ' + esc(o.kmCheck) : '') + '</span>' : '') + '</div>' +
             '<div class="brk-photos">' + link(o.openPhoto, 'brk_photo_open') + link(o.closePhoto, 'brk_photo_close') + '</div>' : '') +
@@ -716,22 +1250,38 @@
           (x.source && x.source !== 'NORMAL' ? '<div class="hint">🏢 ' + t('brk_admin_entry') + '</div>' : '') +
           (x.payer && x.payer.infoOnly ? '<div class="hint">' + t('brk_info_only') + '</div>' : '') + '</div>';
       }).join('') : '<div class="card hint">' + t('brk_none') + '</div>') +
-      '<button type="button" class="btn lime no-print" id="brkPdf" style="margin-bottom:8px">📄 ' + t('brk_pdf') + '</button><div id="brkPdfOut" class="no-print"></div>' +
-      '<button type="button" class="btn ghost no-print" id="brkPrint">🖨 ' + t('brk_print') + '</button>';
+      '<div class="brk-actions no-print"><button type="button" class="btn lime" id="brkPdf">📄 ' + t('brk_pdf') + '</button><div id="brkPdfOut"></div>' +
+      '<button type="button" class="btn ghost" id="brkPrint">🖨 ' + t('brk_print') + '</button></div>';
   }
   /** v17: the PDF has its own date picker, and an engineer picker for the roles that may see other people's days (the server still checks). */
+  function canPickEngineer() {
+    return !!(B && (B.isManager || (B.employee && B.employee.superAdmin) || /accounts/i.test((B.employee && B.employee.role) || '')));
+  }
+  /** v19: PDF date + engineer each in its own labelled box, inside the sticky app-bar.
+   *  The PDF button stays disabled (with a small spinner) until the engineer list has loaded, so the PDF never silently falls back to the viewer's own day. */
   function pdfPickers(box, r, email, date, code) {
-    var btn = $('brkPdf'); if (!btn) return;
-    var team = !!(B && (B.isManager || (B.employee && B.employee.superAdmin)));
-    btn.insertAdjacentHTML('beforebegin', '<div class="brk-pdfpick no-print"><label class="f"><span>' + esc(I.t('brk_pdf_date', null, code)) + '</span><input type="date" id="brkPdfD" value="' + esc(date) + '"></label>' +
-      (team ? '<label class="f"><span>' + esc(I.t('brk_pdf_eng', null, code)) + '</span><select id="brkPdfE"><option value="">' + esc(B.employee.name) + '</option></select></label>' : '') + '</div>');
-    if (!team) return;
+    var hostEl = $('brkPickHost'); if (!hostEl) return;
+    var team = canPickEngineer();
+    hostEl.innerHTML = '<label class="pdf-box"><span>' + esc(I.t('brk_pdf_date', null, code)) + '</span><input type="date" id="brkPdfD" value="' + esc(date) + '"></label>' +
+      (team ? '<label class="pdf-box"><span>' + esc(I.t('brk_pdf_eng', null, code)) + '</span><select id="brkPdfE" disabled><option value="">' + esc(I.t('loading', null, code)) + '</option></select></label>' : '');
+    // v19: the PDF date only chooses which day the PDF is for (the page's breakdown stays); it is also the screen's date picker now.
+    var pdfBtn = $('brkPdf');
+    if (!team) { if (pdfBtn) pdfBtn.disabled = false; return; }
+    if (pdfBtn) { pdfBtn.disabled = true; pdfBtn.classList.add('busy'); pdfBtn.insertAdjacentHTML('afterbegin', '<span class="spin" id="brkPdfSpin"></span>'); }
     VenusAPI.post({ action: 'teamList' }).then(function (tl) {
       var sel = $('brkPdfE'); if (!sel) return;
-      var me = B.employee.email, list = ((tl && tl.engineers) || []).filter(function (e) { return e.email !== me; });
-      sel.innerHTML = '<option value="">' + esc(B.employee.name) + '</option>' + list.map(function (e) { return '<option value="' + esc(e.email) + '">' + esc(e.name) + (e.employeeId ? ' · ' + esc(e.employeeId) : '') + '</option>'; }).join('');
-      sel.value = email && email !== me ? email : '';
-    }).catch(function () {});
+      var me = B.employee.email, list = ((tl && tl.engineers) || []).slice();
+      if (!list.some(function (e) { return e.email === me; })) list.unshift({ name: B.employee.name, email: me, employeeId: B.employee.employeeId || '' });
+      sel.innerHTML = list.map(function (e) { return '<option value="' + esc(e.email) + '">' + esc(e.name) + (e.employeeId ? ' · ' + esc(e.employeeId) : '') + '</option>'; }).join('');
+      sel.value = email || me;
+      sel.disabled = false;
+      sel.onchange = function () { go('brk/' + (($('brkPdfD') && $('brkPdfD').value) || date) + (sel.value && sel.value !== me ? '/' + encodeURIComponent(sel.value) : '')); };
+      var pb = $('brkPdf'); if (pb) { pb.disabled = false; pb.classList.remove('busy'); var sp = $('brkPdfSpin'); if (sp) sp.remove(); }
+    }).catch(function () {
+      var sel = $('brkPdfE'); if (sel) { sel.innerHTML = email && email !== B.employee.email ? '<option value="' + esc(email) + '">Selected engineer</option>' : '<option value="">' + esc(B.employee.name) + '</option>'; }
+      var pb = $('brkPdf'); if (pb) { pb.disabled = false; pb.classList.remove('busy'); var sp = $('brkPdfSpin'); if (sp) sp.remove(); }
+      toast(I.t('pdf_list_failed', null, code));
+    });
   }
   function loadBreakdown(box, email, date, code) {
     box.innerHTML = '<div class="hint">' + esc(I.t('brk_loading', code)) + '</div>';
@@ -741,12 +1291,12 @@
       var selfDay = !email || email === (B.employee && B.employee.email);
       if (selfDay && r.date && B && r.date < B.today) box.insertAdjacentHTML('afterbegin', '<div class="banner info no-print" id="brkLocked">🔒 ' + esc(I.t('day_locked', null, code)) + '</div>');
       pdfPickers(box, r, email, date, code);
-      var pb = $('brkPrint'); if (pb) pb.onclick = function () { pressed(pb); try { window.print(); } catch (e) {} };
+      var pb = $('brkPrint'); if (pb) pb.onclick = function () { if ($('brkPdf') && !$('brkPdf').disabled) $('brkPdf').click(); else { pressed(pb); try { window.print(); } catch (e) {} } };
       bindRouteCopy(box, code);
       var pdf = $('brkPdf');
       if (pdf) pdf.onclick = function () {
         pressed(pdf); pdf.disabled = true; toast(I.t('brk_pdf_making', null, code));
-        var pdfDate = ($('brkPdfD') && $('brkPdfD').value) || date, pdfEmail = $('brkPdfE') ? $('brkPdfE').value : (email || '');
+        var pdfDate = ($('brkPdfD') && $('brkPdfD').value) || date, pdfEmail = $('brkPdfE') ? ($('brkPdfE').value || email || '') : (email || '');
         VenusAPI.post({ action: 'dayBreakdownPdf', targetEmail: pdfEmail || '', date: pdfDate, lang: code }).then(function (p) {
           pdf.disabled = false;
           if (!p || !p.ok) { toast(((p && p.errors) || ['PDF failed']).join(' ')); return; }
@@ -762,10 +1312,11 @@
     var parts = route.split('/'), date = parts[1] || B.today, email = decodeURIComponent(parts[2] || '');
     var self = !email || email === B.employee.email, code = self ? I.get() : 'en';
     var back = self ? 'day' : (B._admBase ? B._admBase + '/brk' : 'dash');
-    app.innerHTML = '<div class="adm-head" id="admHead"><button class="adm-back" id="admBack" type="button" aria-label="' + esc(I.t('back', code)) + '">←</button><div><h2>' + esc(I.t('brk_title', code)) + '</h2></div></div>' +
-      '<div class="card no-print"><div class="hint">' + esc(I.t('brk_hint', code)) + '</div><label class="f"><span>' + esc(I.t('date', code)) + '</span><input type="date" id="brkD" value="' + esc(date) + '"></label></div><div id="brkOut"></div>';
-    $('admBack').onclick = function () { pressed(this); go(back); };
-    $('brkD').onchange = function () { go('brk/' + this.value + (self ? '' : '/' + encodeURIComponent(email))); };
+    app.innerHTML = '<div class="adm-head brk-appbar" id="admHead"><div class="adm-head-row"><button class="adm-back" id="admBack" type="button" aria-label="' + esc(I.t('back', code)) + '">←</button><div><h2>' + esc(I.t('brk_title', code)) + '</h2></div></div>' +
+      '<div class="brk-pdfpick no-print" id="brkPickHost"></div></div>' +
+      '<div class="hint no-print brk-pagehint">' + esc(I.t('brk_hint', code)) + '</div><div id="brkOut"></div>';
+    $('admBack').onclick = function () { pressed(this); appBack(back); };
+
     loadBreakdown($('brkOut'), self ? '' : email, date, code);
   }
   /** Admin / Super Admin item: pick an engineer (own team; Super Admin: all) + date. English. */
@@ -797,6 +1348,8 @@
     { k: 'brk', t: 'Daily breakdown', d: 'One engineer, one day: route, odometer, who paid', fn: function () { adminBreakdown(); }, lv: 'team', g: 'team' },
     { k: 'bd', t: 'Backdate / re-edit requests', d: 'Grant or deny a 1-60 minute window', fn: function () { adminBackdates(); }, lv: 'team', g: 'team' },
     { k: 'ent', t: 'Admin entry / forgotten bill', d: 'Add an entry for an engineer', fn: function () { adminEntry(); }, lv: 'team', g: 'team' },
+    { k: 'tk', t: 'Company-booked tickets', d: 'Bus / train / flight booked by the office: split per engineer', fn: function () { adminTickets(); }, lv: 'team', g: 'team', acc: true },
+    { k: 'da', t: 'DA rates (per state)', d: 'One fixed DA per day for each state', fn: function () { adminDaRates(); }, lv: 'team', g: 'team' },
     { k: 'emp', t: 'Employees', d: 'Add, Gmail, designation, manager, phones', fn: function () { adminEmployees(); }, lv: 'super', g: 'people' },
     { k: 'more', t: 'Roles, blocks, devices, advances, EV, DA, lodge, company-booked', d: 'Money and access for every engineer', fn: function () { adminMore(); }, lv: 'super', g: 'people' },
     { k: 'set', t: 'Rates & settings', d: 'Bike/car rate, limits, timings', fn: function () { adminSettings(); }, lv: 'super', g: 'company' },
@@ -811,10 +1364,14 @@
   var SHELL_TITLES = { dash: 'Team dashboard', places: 'Frequent places (GST review)', super: 'Company-booked tickets & flags' };
   function showAdminNav(emp) {
     emp = emp || {};
-    if ($('navAdmin')) $('navAdmin').hidden = !(emp.admin && !emp.superAdmin);
+    if ($('navAdmin')) $('navAdmin').hidden = !((emp.admin || emp.accounts) && !emp.superAdmin); // v19: Accounts get the Admin tab (Tickets page only)
     if ($('navSuper')) $('navSuper').hidden = !emp.superAdmin;
   }
-  function adminItemsFor(base) { return ADMIN_ITEMS.filter(function (x) { return base === 'sadmin' ? true : x.lv === 'team'; }); }
+  function adminItemsFor(base, emp) {
+    var e = emp || (typeof B !== 'undefined' && B && B.employee) || {};
+    var accOnly = base !== 'sadmin' && !e.admin && !e.superAdmin && e.accounts;
+    return ADMIN_ITEMS.filter(function (x) { return base === 'sadmin' ? true : accOnly ? !!x.acc : x.lv === 'team'; });
+  }
   function haptic(ms) {
     try { if (navigator && typeof navigator.vibrate === 'function') { navigator.vibrate(ms || 12); return true; } } catch (e) {}
     return false; // iOS Safari and desktops: no vibration API - silently skipped
@@ -843,10 +1400,16 @@
     if (key === 'dash' && route.split('/')[1] === 'eng') { title = 'Engineer report'; back = 'dash'; }
     app.innerHTML = '<div class="adm-head" id="admHead"><button class="adm-back" id="admBack" type="button" aria-label="Back">←</button><div><small>' +
       esc(base === 'sadmin' ? 'Super Admin' : base === 'admin' ? 'Admin' : '') + '</small><h2>' + esc(title) + '</h2></div></div><div id="adminBody" class="adm-body"></div>';
-    $('admBack').onclick = function () { pressed(this); go(back); };
+    $('admBack').onclick = function () { pressed(this); appBack(back); };
     reveal($('admHead'));
   }
+  function pageLoading(el) {
+    if (el && !el.innerHTML.trim()) el.innerHTML = '<div class="card page-loading" aria-busy="true"><div class="hint">' + TE('loading') + '</div></div>';
+  }
   function host() { return $('adminBody') || app; }
+  /** v19: stale-response guard. Take a token before an async load; when it returns, ignore it if the user has navigated away. */
+  function navToken() { return { seq: NAVSEQ, route: route }; }
+  function isStale(tok) { return !tok || tok.seq !== NAVSEQ || tok.route !== route; }
   // Sections that open BELOW a button inside a page (phones list, invite link, report links, files, my phones):
   // when they get content they slide in and scroll into view, so the change is noticed.
   var REVEAL_IDS = { devBox: 1, devOut: 1, rlink: 1, fOut: 1, secOut: 1, llist: 0 };
@@ -874,7 +1437,7 @@
   function viewAdmin() {
     var parts = route.split('/'), base = parts[0] === 'sadmin' ? 'sadmin' : 'admin', sub = parts[1];
     var e = B.employee || {};
-    if (base === 'sadmin' ? !e.superAdmin : !(e.admin || e.superAdmin)) { app.innerHTML = '<div class="card">' + (base === 'sadmin' ? 'Super Admin only.' : 'Admin only.') + '</div>'; return; }
+    if (base === 'sadmin' ? !e.superAdmin : !(e.admin || e.superAdmin || e.accounts)) { app.innerHTML = '<div class="card">' + (base === 'sadmin' ? 'Super Admin only.' : 'Admin only.') + '</div>'; return; }
     B._admBase = base;
     if (sub) {
       var item = adminItemsFor(base).filter(function (x) { return x.k === sub; })[0];
@@ -905,8 +1468,11 @@
   }
 
   function adminEmployees() {
+    var __tok = navToken();
+    pageLoading($('adminBody'));
     var sup = !!B.employee.superAdmin;
     VenusAPI.post({ action: 'adminEmployees' }).then(function (r) {
+      if (isStale(__tok)) return;
       var rows = (r.employees || []);
       $('adminBody').innerHTML = '<div class="card"><h2>Employees</h2><div class="hint">Tap 📱 to see a person\'s logged-in phones (revoke one), reset their invite link, or (super admin) reset their PIN.</div><div class="list">' + rows.map(function (e) {
         return '<div class="item"><div><b>' + esc(e.name) + '</b><small>' + esc(e.email) + ' · ' + esc(e.role) + (e.status && e.status !== 'ACTIVE' ? ' · ' + esc(e.status) : '') + '</small></div>' +
@@ -1013,7 +1579,10 @@
     };
   }
   function adminApprovals() {
+    var __tok = navToken();
+    pageLoading($('adminBody'));
     VenusAPI.post({ action: 'adminApprovals' }).then(function (r) {
+      if (isStale(__tok)) return;
       $('adminBody').innerHTML = '<div class="card"><h2>Approvals</h2><div class="hint">Approve only up to the allowable limit (minus balance shown). A reason is required to part-approve or reject; the engineer is told in the app and can justify. The super admin hears only about rejections and flags.</div><div class="list" id="apList">' +
         ((r.rows || []).map(approvalItem).join('') || '<div class="hint">No approvals yet.</div>') + '</div></div>';
       bindApprovalActions($('apList'), adminApprovals);
@@ -1181,12 +1750,86 @@
     Object.keys(m).forEach(function (id) { var el = $(id); if (el) el.onclick = function () { B._admBase = null; go(m[id]); }; });
   }
 
+  // ======================= v19: notifications - tap opens the message (+ deep link), dismiss removes it =======================
+  var DISMISS_KEY = 'venusDismissedNotes';
+  function dismissedNotes() { try { return JSON.parse(localStorage.getItem(DISMISS_KEY) || '{}') || {}; } catch (e) { return {}; } }
+  function rememberDismissed(ids) {
+    var d = dismissedNotes(); (ids || []).forEach(function (i) { d[i] = Date.now(); });
+    var keys = Object.keys(d).sort(function (a, b) { return d[b] - d[a]; }).slice(0, 300), keep = {};
+    keys.forEach(function (k) { keep[k] = d[k]; });
+    try { localStorage.setItem(DISMISS_KEY, JSON.stringify(keep)); } catch (e) {}
+  }
+  /** Client-side guard: a dismissed / read notification never reappears from a cached or stale bootstrap. */
+  function filterDismissedNotes() {
+    if (!B) return;
+    var d = dismissedNotes();
+    B.notifications = (B.notifications || []).filter(function (n) { return !n.read && !d[n.id]; });
+  }
+  function persistDismiss(ids) {
+    rememberDismissed(ids);
+    var body = { action: 'markNotificationsRead', ids: ids, clientId: 'nr-' + uuid() };
+    if (!navigator.onLine) return VenusSync.enqueue('markNotificationsRead', body);
+    return VenusAPI.post(body, { noPrompt: true, silentLoader: true }).then(function (r) {
+      if (!(r && r.ok)) return VenusSync.enqueue('markNotificationsRead', body);
+      return r;
+    }).catch(function () { return VenusSync.enqueue('markNotificationsRead', body); });
+  }
+  /** Where a notification leads. Returns { route, label } or null (older notifications: text only). Role guard applied. */
+  function noteTarget(n) {
+    var e = (B && B.employee) || {}, team = !!(B && B.isManager) || !!e.superAdmin;
+    var text = [n.title, n.body, n.ref].join(' ');
+    var dm = /(20\d\d-\d\d-\d\d)/.exec(text), date = dm ? dm[1] : '';
+    var kind = String(n.kind || '').toUpperCase();
+    if (kind === 'BACKDATE_REQUEST') return e.superAdmin ? { route: 'sadmin/bd', label: 'note_open_backdates' } : null;
+    if (kind === 'BACKDATE_GRANTED' || kind === 'BACKDATE_DENIED') return { route: 'backdate', label: 'note_open_backdate' };
+    if (kind === 'TRIP_ROLLOVER') return { route: 'home', label: 'note_open_trip' };
+    if (kind === 'JUSTIFICATION') return team ? { route: 'dash', label: 'note_open_dash' } : null;
+    if (/^(ADMIN_ENTRY|DAY_REJECTED|DAY_PARTIAL|FINAL_DECISION|FLAG_REJECT|FLAG_PARTIAL)$/.test(kind) && date) return { route: 'brk/' + date, label: 'note_open_day' };
+    if (date) return { route: 'brk/' + date, label: 'note_open_day' };
+    return null;
+  }
+  function openNote(n) {
+    // optimistic: remove from the list and update the badge straight away, persist read server-side (queued offline)
+    B.notifications = (B.notifications || []).filter(function (x) { return x.id !== n.id; });
+    persistDismiss([n.id]);
+    var target = noteTarget(n);
+    var allowed = target && !routeDenied(target.route, B);
+    var old = document.getElementById('noteDetail'); if (old) old.remove();
+    var box = document.createElement('div'); box.className = 'note-detail'; box.id = 'noteDetail';
+    box.innerHTML = '<div class="panel"><h3 style="margin-top:0">' + esc(n.title) + '</h3><small class="hint">' + esc(n.at) + '</small>' +
+      '<div style="white-space:pre-wrap;margin:10px 0">' + esc(n.body || '') + '</div>' +
+      (allowed ? '<button class="btn lime" id="ndGo">' + TE(target.label) + '</button>' : '') +
+      '<button class="btn ghost" id="ndClose" style="margin-top:8px">' + TE('close') + '</button></div>';
+    document.body.appendChild(box);
+    box.onclick = function (ev) { if (ev.target === box) box.remove(); };
+    $('ndClose').onclick = function () { box.remove(); };
+    if (allowed) $('ndGo').onclick = function () { box.remove(); go(target.route); };
+    if (route === 'notes') viewNotes();
+  }
   function viewNotes() {
+    filterDismissedNotes();
     var rows = B.notifications || [];
     app.innerHTML = '<div class="card"><h2>' + TE('messages') + '</h2><div class="list">' + (rows.length ? rows.map(function (n) {
-      return '<div class="item"><div><b>' + (n.read ? '' : '🔵 ') + esc(n.title) + '</b><small>' + esc(n.at) + '</small><div style="white-space:pre-wrap;font-size:13px">' + esc(n.body) + '</div></div></div>';
-    }).join('') : '<div class="hint">' + TE('no_messages') + '</div>') + '</div><button class="btn ghost" id="nRead" style="margin-top:10px">' + TE('mark_read') + '</button></div>';
-    $('nRead').onclick = function () { VenusAPI.post({ action: 'markNotificationsRead' }).then(function () { toast(T('done')); boot(); }); };
+      return '<div class="item note-row" role="button" tabindex="0" data-note="' + esc(n.id) + '"><div style="flex:1"><b>🔵 ' + esc(n.title) + '</b><small>' + esc(n.at) + '</small><div style="white-space:pre-wrap;font-size:13px">' + esc(n.body) + '</div></div>' +
+        '<button type="button" class="btn ghost" data-ndismiss="' + esc(n.id) + '" aria-label="' + esc(T('note_dismiss')) + '">✕</button></div>';
+    }).join('') : '<div class="hint">' + TE('no_messages') + '</div>') + '</div>' +
+      (rows.length ? '<button class="btn ghost" id="nRead" style="margin-top:10px">' + TE('note_dismiss_all') + '</button>' : '') + '</div>';
+    app.onclick = function (ev) {
+      var d = ev.target.closest('[data-ndismiss]');
+      if (d) {
+        var id = d.getAttribute('data-ndismiss');
+        B.notifications = (B.notifications || []).filter(function (x) { return x.id !== id; });
+        persistDismiss([id]); viewNotes(); return;
+      }
+      var row = ev.target.closest('[data-note]'); if (!row) return;
+      var n = (B.notifications || []).filter(function (x) { return x.id === row.getAttribute('data-note'); })[0];
+      if (n) openNote(n);
+    };
+    var all = $('nRead');
+    if (all) all.onclick = function () {
+      var ids = (B.notifications || []).map(function (x) { return x.id; });
+      B.notifications = []; persistDismiss(ids); viewNotes();
+    };
   }
 
   function viewBackdate() {
@@ -1256,9 +1899,10 @@
   function approvalItem(x) {
     var pend = /^PENDING/.test(x.status), just = x.status === 'JUSTIFIED';
     var over = x.allowable != null && x.dayTotal != null && Number(x.allowable) < Number(x.dayTotal);
-    return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between"><div><b>' + esc(x.name) + '</b><small>' + esc(x.date) + ' · claimed ' + inr(x.dayTotal != null ? x.dayTotal : x.total) +
+    return '<div class="item" data-apid="' + esc(x.id) + '" style="display:block"><div style="display:flex;justify-content:space-between"><div><b>' + esc(x.name) + '</b><small>' + esc(x.date) + ' · claimed ' + inr(x.dayTotal != null ? x.dayTotal : x.total) +
       (x.allowable != null ? ' · allowable ' + inr(x.allowable) + (over ? ' · <b style="color:#b91c1c">minus ' + inr(x.minusIfAllowable) + '</b>' : '') : '') + '</small></div>' +
       '<span class="pill ' + (/APPROVED/.test(x.status) ? 'ok' : /REJECT|PARTIAL/.test(x.status) ? 'bad' : 'warn') + '">' + esc(x.status) + '</span></div>' +
+      '<div><a class="brk-ph" href="#brk/' + esc(x.date) + '/' + encodeURIComponent(x.email || '') + '" data-billday="1">🧾 bill</a></div>' +
       (x.reason ? '<small>Reason: ' + esc(x.reason) + '</small>' : '') + (x.justification ? '<small>Justification: ' + esc(x.justification) + '</small>' : '') +
       (pend ? '<label class="f"><span>Reason (required for partial / reject)</span><input data-r="' + esc(x.id) + '"></label>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + (over ? '' : '<button ' + small('lime') + ' data-d="approve" data-id="' + esc(x.id) + '">✓ Approve</button>') +
@@ -1267,28 +1911,60 @@
       (just ? '<label class="f"><span>Amount to approve (blank = full)</span><input data-fa="' + esc(x.id) + '" inputmode="decimal"></label><div style="display:flex;gap:6px;margin-top:6px">' +
         '<button ' + small('lime') + ' data-f="1" data-id="' + esc(x.id) + '">Accept justification</button><button ' + small('danger') + ' data-f="0" data-id="' + esc(x.id) + '">Not accepted</button></div>' : '') + '</div>';
   }
+  /** v19: instant feedback for Approve / partial / Reject / final decision.
+   *  - tapped button disabled + spinner at once, sibling buttons disabled (no double submit)
+   *  - success: toast 'Approved ✓ <engineer>, <date>', item removed from the waiting list, counts updated, background refresh
+   *  - failure: buttons restored + server error toast */
   function bindApprovalActions(root, after) {
+    if (!root) return;
     root.onclick = function (e) {
       var b = e.target.closest('[data-d],[data-f]'); if (!b) return;
+      if (b.disabled) return;
       var id = b.getAttribute('data-id');
+      var item = root.querySelector('[data-apid="' + id + '"]');
+      var name = item ? (item.querySelector('b') || {}).textContent || '' : '';
+      var dm = item ? /(20\d\d-\d\d-\d\d)/.exec(item.textContent || '') : null, date = dm ? dm[1] : '';
+      var group = Array.prototype.slice.call(root.querySelectorAll('[data-id="' + id + '"]'));
+      var label = b.innerHTML;
+      group.forEach(function (x) { x.disabled = true; });
+      b.innerHTML = '<span class="spin"></span>' + label;
+      var decision = b.hasAttribute('data-d') ? b.getAttribute('data-d') : (b.getAttribute('data-f') === '1' ? 'accept' : 'reject');
+      var body;
       if (b.hasAttribute('data-d')) {
         var r = root.querySelector('[data-r="' + id + '"]');
-        VenusAPI.post({ action: 'decideDay', submissionId: id, decision: b.getAttribute('data-d'), reason: r ? r.value : '' })
-          .then(function (res) { toast(res.ok ? res.status + (res.minus ? ' · minus ' + inr(res.minus) : '') : (res.errors || []).join(' ')); after(); });
+        body = { action: 'decideDay', submissionId: id, decision: decision, reason: r ? r.value : '' };
       } else {
         var a = root.querySelector('[data-fa="' + id + '"]');
-        VenusAPI.post({ action: 'finalDecision', submissionId: id, accept: b.getAttribute('data-f') === '1', amount: a ? a.value : '' })
-          .then(function (res) { toast(res.ok ? res.status : (res.errors || []).join(' ')); after(); });
+        body = { action: 'finalDecision', submissionId: id, accept: b.getAttribute('data-f') === '1', amount: a ? a.value : '' };
       }
+      var restore = function () { group.forEach(function (x) { x.disabled = false; }); b.innerHTML = label; };
+      VenusAPI.post(body).then(function (res) {
+        if (!res || !res.ok) { restore(); toast(((res && res.errors) || ['Failed']).join(' ')); return; }
+        var key = decision === 'approve' || decision === 'accept' ? 'appr_done_approved' : decision === 'partial' ? 'appr_done_partial' : 'appr_done_rejected';
+        toast(T(key, { n: name, d: (res.date || date) }) + (res.minus ? ' · minus ' + inr(res.minus) : '') + (res.status === 'PENDING_ACCOUNTS' ? ' · ' + T('appr_to_accounts') : ''));
+        if (item) {
+          var card = item.parentNode;
+          item.remove();
+          var head = card && card.parentNode ? card.parentNode.querySelector('h2') : null;
+          if (head && /Waiting for decision \(\d+\)/.test(head.textContent)) {
+            var left = card.querySelectorAll('[data-apid]').length;
+            head.textContent = head.textContent.replace(/\(\d+\)/, '(' + left + ')');
+            if (!left) card.innerHTML = '<div class="hint">Nothing pending.</div>';
+          }
+        }
+        if (after) setTimeout(function () { try { after(); } catch (x) {} }, 50);
+      }).catch(function (err) { restore(); toast(err.message || 'Network error'); });
     };
   }
 
   // ---------- manager dashboard + engineer report ----------
   function viewDash() {
+    var __tok = navToken();
     var parts = route.split('/'), sub = parts[1], email = decodeURIComponent(parts[2] || '');
     if (sub === 'eng' && email) return viewEngineer(email);
     host().innerHTML = '<div class="card"><h2>Manager dashboard</h2><div class="hint">Loading uploads…</div></div>';
     VenusAPI.post({ action: 'managerDashboard', from: B._dashFrom || '', to: B._dashTo || '' }).then(function (r) {
+      if (isStale(__tok)) return;
       if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
       host().innerHTML = '<div class="card"><h2>Manager dashboard</h2>' +
         '<div style="display:flex;gap:8px"><label class="f" style="flex:1"><span>From</span><input type="date" id="dF" value="' + esc(r.from) + '"></label><label class="f" style="flex:1"><span>To</span><input type="date" id="dT" value="' + esc(r.to) + '"></label></div>' +
@@ -1333,7 +2009,10 @@
 
   // ---------- frequent places (manager GST review) ----------
   function viewPlaces() {
+    var __tok = navToken();
+    pageLoading(host());
     VenusAPI.post({ action: 'listPlaces' }).then(function (r) {
+      if (isStale(__tok)) return;
       if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
       host().innerHTML = '<div class="card"><h2>Frequent places</h2><div class="hint">Saved automatically from engineer entries. Check the GST number/details and approve. No super-admin step.</div></div>' +
         r.places.map(function (p) {
@@ -1355,7 +2034,10 @@
 
   // ---------- super admin: company-booked tickets + reject/flag alerts ----------
   function viewSuper() {
+    var __tok = navToken();
+    pageLoading(host());
     VenusAPI.post({ action: 'superCompanyBooked' }).then(function (r) {
+      if (isStale(__tok)) return;
       if (!r.ok) { host().innerHTML = '<div class="card"><div class="banner bad">' + esc((r.errors || []).join(' ')) + '</div></div>'; return; }
       var months = Object.keys(r.byMonth).sort().map(function (k) { return { key: k, value: r.byMonth[k] }; });
       var types = Object.keys(r.byType).map(function (k) { return { key: k, value: r.byType[k] }; }).sort(function (a, b) { return b.value - a.value; });
@@ -1396,7 +2078,10 @@
   }
 
   function adminBackdates() {
+    var __tok = navToken();
+    pageLoading($('adminBody'));
     VenusAPI.post({ action: 'adminBackdateList' }).then(function (r) {
+      if (isStale(__tok)) return;
       var canGrant = !!r.canGrant; // v17: only Ramachandran (Super Admin) grants or denies; managers see the status
       $('adminBody').innerHTML = '<div class="card"><h2>Backdate / re-edit requests</h2><div class="hint">' + (canGrant ? 'Grant a 1–60 minute window. Max 3 days per engineer per month (checked again on grant). A day is locked after midnight (IST): only you approve a backdate or re-edit, per engineer.' : 'View only: a day is locked after midnight (IST). Only Ramachandran (Super Admin) approves a backdate or re-edit — you can see the request status here.') + '</div><div class="list" id="bdl">' +
         ((r.rows || []).map(function (x) {
@@ -1416,8 +2101,139 @@
     });
   }
 
+  // ======================= v19: Company-booked tickets (Service Manager: own team; Accounts + Super Admin: everyone) =======================
+  function adminTickets() {
+    var body = $('adminBody');
+    body.innerHTML = '<div class="card"><h2>Company-booked tickets</h2><div class="hint">Bus / Train / Flight booked by the office. The charge is split evenly between the engineers (any remainder on the first person) as company-paid lines that cannot be claimed. ' +
+      'Changing the engineers re-splits the same lines (no duplicates). Every create / edit / cancel is written to the Audit Log.</div>' +
+      '<button class="btn lime" id="tkNew" style="margin-top:8px">+ New ticket</button><div id="tkForm"></div></div><div class="card"><h2>Tickets</h2><div id="tkList" class="list"><div class="hint">Loading…</div></div></div>';
+    var people = null, peopleP = VenusAPI.post({ action: 'ticketPeople' }).then(function (r) { people = (r && r.ok && r.people) || []; return people; }).catch(function () { people = []; return people; });
+    var list = [];
+    var load = function () {
+      var tok = navToken();
+      VenusAPI.post({ action: 'ticketList' }).then(function (r) {
+        if (isStale(tok)) return;
+        var el = $('tkList'); if (!el) return;
+        if (!r || !r.ok) { el.innerHTML = '<div class="hint">' + esc((r && r.errors || ['Could not load tickets']).join(' ')) + '</div>'; return; }
+        list = r.tickets || [];
+        el.innerHTML = list.length ? list.map(function (k) {
+          var off = String(k.status).toUpperCase() === 'CANCELLED';
+          return '<div class="item" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(k.mode) + ' · ' + esc(k.from || '—') + ' → ' + esc(k.to || '—') + '</b><span class="pill ' + (off ? 'bad' : 'ok') + '">' + esc(k.status) + '</span></div>' +
+            '<small>' + esc(k.date) + ' · ' + inr(k.total) + (k.pnr ? ' · PNR ' + esc(k.pnr) : '') + ' · ' + esc(k.bookedByLabel || '') + (k.claimedBy ? ' · claimed by ' + esc(k.claimedBy) : '') + '</small>' +
+            '<small>' + (k.passengers || []).map(function (x) { return esc(x.name) + ' ' + inr(x.share); }).join(' · ') + '</small>' +
+            (k.file ? '<div><a class="brk-ph" href="' + esc(k.file) + '" target="_blank" rel="noopener">🎫 ticket file</a></div>' : '') +
+            (off ? '' : '<div style="display:flex;gap:6px;margin-top:6px"><button class="btn navy sm" data-tke="' + esc(k.id) + '">Edit</button><button class="btn danger sm" data-tkx="' + esc(k.id) + '">Cancel ticket</button></div>') + '</div>';
+        }).join('') : '<div class="hint">No tickets yet.</div>';
+      }).catch(function () { var el = $('tkList'); if (el) el.innerHTML = '<div class="hint">Could not load tickets (offline?).</div>'; });
+    };
+    var form = function (k) {
+      k = k || { mode: 'Bus', date: B.today, from: '', to: '', total: '', pnr: '', passengers: [] };
+      var picked = (k.passengers || []).map(function (x) { return x.employeeId || x.email; });
+      var file = null;
+      $('tkForm').innerHTML = '<div class="tk-form"><h3>' + (k.id ? 'Edit ticket ' + esc(k.id) : 'New ticket') + '</h3>' +
+        '<div class="row"><label class="f"><span>Mode</span><select id="tkM">' + ['Bus', 'Train', 'Flight'].map(function (m) { return '<option' + (m === k.mode ? ' selected' : '') + '>' + m + '</option>'; }).join('') + '</select></label>' +
+        '<label class="f"><span>Date</span><input id="tkD" type="date" value="' + esc(k.date || '') + '"></label></div>' +
+        '<div class="row"><label class="f"><span>From</span><input id="tkF" value="' + esc(k.from || '') + '"></label><label class="f"><span>To</span><input id="tkT" value="' + esc(k.to || '') + '"></label></div>' +
+        '<div class="row"><label class="f"><span>Charges ₹ (total)</span><input id="tkA" inputmode="decimal" value="' + esc(k.total || '') + '"></label><label class="f"><span>PNR (optional)</span><input id="tkP" value="' + esc(k.pnr || '') + '"></label></div>' +
+        '<label class="f"><span>Ticket file (optional, image or PDF)</span><input id="tkFile" type="file" accept="image/*,application/pdf"></label><div class="hint" id="tkFileHint"></div>' +
+        '<div class="lab">Engineers</div><input id="tkQ" placeholder="Search name" autocomplete="off"><div class="hint" id="tkPicked"></div><div id="tkPeople" class="share-list"><div class="hint">Loading…</div></div>' +
+        '<div class="hint" id="tkSplit"></div>' +
+        '<div style="display:flex;gap:6px;margin-top:10px"><button class="btn lime" id="tkSave">' + (k.id ? 'Save changes' : 'Save ticket') + '</button><button class="btn ghost" id="tkClose">Close</button></div></div>';
+      var split = function () {
+        var n = picked.length, tot = Number(String($('tkA').value || '').replace(/,/g, '')) || 0;
+        if (!n || !tot) { $('tkSplit').textContent = ''; return; }
+        var base = Math.floor(tot * 100 / n) / 100, first = Math.round((tot - base * (n - 1)) * 100) / 100;
+        $('tkSplit').textContent = 'Split: ' + (n > 1 ? inr(first) + ' (first) + ' + (n - 1) + ' × ' + inr(base) : inr(tot));
+      };
+      var paintPeople = function () {
+        var q = ($('tkQ').value || '').toLowerCase();
+        $('tkPeople').innerHTML = (people || []).filter(function (p) { return !q || String(p.name).toLowerCase().indexOf(q) >= 0 || String(p.employeeId).toLowerCase().indexOf(q) >= 0; }).slice(0, 80).map(function (p) {
+          var id = p.employeeId || p.email;
+          return '<label><input type="checkbox" data-tkp="' + esc(id) + '"' + (picked.indexOf(id) >= 0 ? ' checked' : '') + '> ' + esc(p.name) + ' <small class="hint">' + esc(p.employeeId || '') + '</small></label>';
+        }).join('') || '<div class="hint">No engineers in your scope.</div>';
+        $('tkPicked').textContent = picked.length + ' selected';
+        split();
+      };
+      peopleP.then(paintPeople);
+      $('tkQ').oninput = paintPeople; $('tkA').oninput = split;
+      $('tkPeople').onchange = function (ev) {
+        var id = ev.target && ev.target.getAttribute('data-tkp'); if (!id) return;
+        if (ev.target.checked) { if (picked.indexOf(id) < 0) picked.push(id); } else picked = picked.filter(function (x) { return x !== id; });
+        $('tkPicked').textContent = picked.length + ' selected'; split();
+      };
+      $('tkFile').onchange = function () {
+        var f = this.files[0]; if (!f) return;
+        if (!/^image\//.test(f.type) && f.type !== 'application/pdf') { toast('Image or PDF only'); this.value = ''; return; }
+        if (f.type === 'application/pdf' && f.size > 5 * 1024 * 1024) { toast('PDF max 5 MB'); this.value = ''; return; }
+        var rd = new FileReader();
+        rd.onload = function () {
+          $('tkFileHint').textContent = 'Uploading…';
+          VenusAPI.post({ action: 'uploadAttachment', dataUrl: rd.result, name: f.name, date: $('tkD').value, clientId: 'tkf-' + uuid() }).then(function (r) {
+            if (r && r.ok) { file = { url: r.url, id: r.id }; $('tkFileHint').textContent = '✓ ' + f.name; } else $('tkFileHint').textContent = (r && r.errors || ['Upload failed']).join(' ');
+          }).catch(function () { $('tkFileHint').textContent = 'Upload failed (offline?)'; });
+        };
+        rd.readAsDataURL(f);
+      };
+      $('tkClose').onclick = function () { $('tkForm').innerHTML = ''; };
+      $('tkSave').onclick = function () {
+        var btn = this; btn.disabled = true;
+        var req = { action: k.id ? 'ticketEdit' : 'ticketSave', id: k.id, mode: $('tkM').value, date: $('tkD').value, from: $('tkF').value, to: $('tkT').value,
+          total: $('tkA').value, pnr: $('tkP').value, ticketFile: file, passengers: picked.slice() };
+        VenusAPI.post(req).then(function (r) {
+          btn.disabled = false;
+          if (r && r.ok) { toast('Ticket saved · ' + (r.ticket && r.ticket.shares ? r.ticket.shares.map(inr).join(' / ') : '')); $('tkForm').innerHTML = ''; load(); }
+          else toast((r && r.errors || ['Not saved']).join(' '));
+        }).catch(function (e) { btn.disabled = false; toast(e.message); });
+      };
+    };
+    $('tkNew').onclick = function () { form(null); };
+    $('tkList').onclick = function (ev) {
+      var e = ev.target.closest('[data-tke]'), x = ev.target.closest('[data-tkx]');
+      if (e) { var k = list.filter(function (t) { return t.id === e.getAttribute('data-tke'); })[0]; if (k) { form(k); reveal($('tkForm')); } }
+      if (x && confirm('Cancel this ticket? Its company-paid lines are marked CANCELLED (nothing is deleted).')) {
+        VenusAPI.post({ action: 'ticketCancel', id: x.getAttribute('data-tkx') }).then(function (r) { toast(r && r.ok ? 'Ticket cancelled' : (r && r.errors || ['Not cancelled']).join(' ')); load(); });
+      }
+    };
+    load();
+  }
+
+  // ======================= v19: DA rates (per state) - Service Manager Admin level, audited, Super Admin notified =======================
+  function adminDaRates() {
+    var body = $('adminBody');
+    var stOpts = (B.states || []).map(function (s) { return '<option>' + esc(s) + '</option>'; }).join('');
+    body.innerHTML = '<div class="card"><h2>DA rates (per state)</h2><div class="hint">One fixed DA amount per engineer per day for each state. Engineers cannot change it. ' +
+      '<b>This rate applies company-wide (every engineer working in that state).</b> Every change is in the Audit Log (old → new) and the Super Admin is notified.</div>' +
+      '<div class="row"><label class="f"><span>State / UT</span><select id="daSt"><option value="">Choose state</option>' + stOpts + '</select></label><label class="f"><span>Rate ₹ per day</span><input id="daRt" inputmode="decimal"></label></div>' +
+      '<label class="f"><span>Note (optional)</span><input id="daNt"></label><button class="btn lime" id="daSave" style="margin-top:8px">Save DA rate</button></div>' +
+      '<div class="card"><h2>Current rates</h2><div id="daList" class="list"><div class="hint">Loading…</div></div></div>';
+    var load = function () {
+      var tok = navToken();
+      VenusAPI.post({ action: 'adminDaRates' }).then(function (r) {
+        if (isStale(tok)) return;
+        var el = $('daList'); if (!el) return;
+        if (!r || !r.ok) { el.innerHTML = '<div class="hint">' + esc((r && r.errors || ['Could not load']).join(' ')) + '</div>'; return; }
+        var rows = (r.rows || []).filter(function (x) { return !x.email || x.email === '*'; });
+        var others = (r.rows || []).length - rows.length;
+        el.innerHTML = (rows.length ? rows.map(function (x) {
+          return '<div class="item"><div><b>' + esc(x.state === '*' || !x.state ? 'All states (default)' : x.state) + '</b><small>' + esc(x.by || '') + (x.at ? ' · ' + esc(x.at) + ' IST' : '') + (x.notes ? ' · ' + esc(x.notes) : '') + '</small></div><b>' + inr(x.rate) + '</b></div>';
+        }).join('') : '<div class="hint">No state rates yet.</div>') + (others ? '<div class="hint">+ ' + others + ' per-engineer override(s) set by the Super Admin.</div>' : '');
+      }).catch(function () { var el = $('daList'); if (el) el.innerHTML = '<div class="hint">Could not load (offline?).</div>'; });
+    };
+    $('daRt').oninput = function () { var v = T19 ? T19.numbersOnly(this.value) : this.value; if (v !== this.value) this.value = v; };
+    $('daSave').onclick = function () {
+      var st = $('daSt').value, rt = $('daRt').value;
+      if (!st || !rt) { toast('Choose the state and enter the rate'); return; }
+      if (!confirm('Set DA for ' + st + ' to ₹' + rt + ' per day for EVERY engineer? The Super Admin will be notified.')) return;
+      VenusAPI.post({ action: 'adminSaveDaRate', state: st, rate: rt, targetEmail: '*', notes: $('daNt').value }).then(function (r) {
+        toast(r && r.ok ? 'DA for ' + st + ': ' + (r.old === '' ? '(none)' : inr(r.old)) + ' → ' + inr(r.new) : (r && r.errors || ['Not saved']).join(' '));
+        load();
+      });
+    };
+    load();
+  }
+
   function adminEntry() {
-    var types = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'Food', 'DA', 'Other', 'EXTRA'];
+    var types = ['Bike', 'Car', 'Auto', 'Taxi', 'Bus', 'Train', 'Flight', 'Petrol', 'EV Charging', 'Lodge', 'DA', 'Other']; // v19: no Extras / Food
     $('adminBody').innerHTML = '<div class="card"><h2>Admin entry (flagged ADMIN ENTRY)</h2><div class="hint">Enter from the details the engineer sent. Only admins / super admin can add a forgotten bill.</div>' +
       '<label class="f"><span>Engineer email</span><input id="aeE"></label><label class="f"><span>Date</span><input id="aeD" type="date"></label>' +
       '<label class="f"><span>Type</span><select id="aeT">' + types.map(function (t) { return '<option>' + t + '</option>'; }).join('') + '</select></label>' +
@@ -1548,6 +2364,7 @@
 
   function sendOrQueue(action, body) {
     body.action = action;
+    body.appVersion = body.appVersion || window.VENUS_VERSION || '';
     if (!navigator.onLine) return VenusSync.enqueue(action, body).then(function (q) { toast(T('saved_offline')); return q; });
     return VenusAPI.post(body).catch(function (e) {
       return VenusSync.enqueue(action, body).then(function (q) { toast(T('net_queued')); return q; });
@@ -1557,38 +2374,47 @@
   function saveStart() {
     draft.openingOdo = ($('openingOdo') && $('openingOdo').value) || draft.openingOdo;
     draft.startPlace = ($('startPlace') && $('startPlace').value) || draft.startPlace;
-    draft.endPlace = ($('endPlace') && $('endPlace').value) || draft.endPlace;
-    var needsOdo = !draft.skipOdo && (draft.vehicle === 'Bike' || draft.vehicle === 'Car' || draft.mode === 'Bike' || draft.mode === 'Car');
+    var own = ownVehicleDraft();
+    var needsOdo = own && !draft.skipOdo;
     if (needsOdo && !draft.openingOdo) { toast(T('need_opening_odo')); return; }
     if (needsOdo && !(draft.openingPhoto && (draft.openingPhoto.url || draft.openingPhoto.dataUrl))) { toast(T('need_opening_photo')); return; }
-    if (needsOdo && !draft.endPlace) { toast(T('need_destination')); return; }
+    // v19: planned destination is asked AFTER Trip Start (running-trip popup), never required here.
+    if (companyMissing()) { toast(T('company_required')); openCompanyPicker(); return; }
     var btn = $('saveStart'); btn.disabled = true; btn.textContent = T('getting_gps_btn');
     var body = null;
-    getGps().then(function (g) {
-      draft.startGps = g; btn.textContent = T('saving');
+    var srcSnap = draft.startPlaceSource || '';
+    // Bike/Car: GPS required (as before). Auto/Taxi and other optional-start modes: silent GPS, never blocks Start.
+    var gpsP = own ? getGps() : silentGps(8000);
+    gpsP.then(function (g) {
+      draft.startGps = g || draft.startGpsLive || null;
+      if (!draft.startPlace && draft.startGps && T19) { draft.startPlace = T19.nearText(draft.startGps); srcSnap = 'coords'; }
+      btn.textContent = T('saving');
       // v13: Start and End are separate actions with separate client ids (the server keys idempotency by email+action+id).
       draft.startClientId = draft.startClientId || ('st-' + uuid());
       body = { action: 'startTrip', clientId: draft.startClientId, trip: {
-        vehicle: draft.vehicle || draft.mode, date: (draft.capturedAt || B.today).slice(0, 10), openingOdo: draft.openingOdo,
-        startPlace: draft.startPlace, destination: draft.endPlace, openingPhoto: photoRef(draft.openingPhoto), thumb: draft.openingPhoto && draft.openingPhoto.thumb, startGps: g,
-        ongoing: !!draft.ongoing
+        vehicle: draft.vehicle || draft.mode, date: (draft.capturedAt || B.today).slice(0, 10), openingOdo: own ? draft.openingOdo : '',
+        startPlace: draft.startPlace, destination: '', openingPhoto: own ? photoRef(draft.openingPhoto) : null, thumb: own && draft.openingPhoto && draft.openingPhoto.thumb, startGps: draft.startGps,
+        ongoing: !!draft.ongoing, startPlaceSource: srcSnap, companyId: draft.companyId || '', companyName: draft.companyName || ''
       } };
+      if (draft.fixOf) body.fixOf = draft.fixOf;
       return sendOrQueue('startTrip', body);
     }).then(function (res) {
-      btn.disabled = false; btn.textContent = T('save_trip_temp');
+      btn.disabled = false; btn.textContent = T('trip_start_btn');
       var r = res.result || res;
-      if (r && r.ok && r.trip) { B.pendingTrip = r.trip; draft = {}; toast(T('trip_saved_reopen')); go('home'); }
+      if (r && r.ok && r.trip && body.clientId && body.fixOf) VenusSync.resolveFix(body.fixOf).catch(function () {});
+      if (r && r.ok && r.trip) { B.pendingTrip = r.trip; draft = {}; if (route.split('/')[0] === 'start') go('home'); showRunningSheet(); }
       else if (res.queued) {
         // v13: keep the started trip on the phone so End works offline; reconciled with the server after sync.
         var lt = { local: true, clientId: body.clientId, vehicle: body.trip.vehicle, openingOdo: body.trip.openingOdo, startLocation: body.trip.startPlace,
-          destination: body.trip.destination, startedAt: draft.capturedAt || istNow(), date: body.trip.date, startGps: body.trip.startGps,
+          destination: '', plannedDestination: '', startPlaceSource: body.trip.startPlaceSource, startedAt: draft.capturedAt || istNow(), date: body.trip.date, startGps: body.trip.startGps,
+          companyId: body.trip.companyId, companyName: body.trip.companyName,
           openingPhotoThumb: body.trip.thumb || '' };
         B.pendingTrip = lt; draft = {};
         VenusDB.set('localTrip', lt).then(function () { VenusDB.get('boot').then(function (cb) { if (cb) { cb.pendingTrip = lt; VenusDB.set('boot', cb); } }); });
-        toast(T('start_saved_offline')); go('home');
+        if (route.split('/')[0] === 'start') go('home'); showRunningSheet();
       }
       else toast(((r && r.errors) || [T('not_saved')]).join(' '));
-    }).catch(function (e) { btn.disabled = false; btn.textContent = T('save_trip_temp'); toast(e.message); });
+    }).catch(function (e) { btn.disabled = false; btn.textContent = T('trip_start_btn'); toast(e.message); });
   }
 
   function photoRef(p) { return p ? { url: p.url, id: p.id, captureTime: p.captureTime, check: p.check, dataUrl: p.url ? undefined : p.dataUrl } : null; }
@@ -1603,19 +2429,42 @@
       closingOdo: draft.closingOdo, openingPhoto: photoRef(draft.openingPhoto), closingPhoto: photoRef(draft.closingPhoto), billPhoto: photoRef(draft.billPhoto)
     };
     var pt = B.pendingTrip;
+    var own = draft.mode === 'Bike' || draft.mode === 'Car';
+    if (!pt) {
+      if (companyMissing()) { toast(T('company_required')); openCompanyPicker(); return; }
+      trip.companyId = draft.companyId || ''; trip.companyName = draft.companyName || '';
+    }
+    if (draft.ticketId) { trip.ticketId = draft.ticketId; if (draft.amountEdited) trip.amountEdited = true; }
+    if (draft.companyBooked) { trip.companyBooked = true; trip.amount = ''; trip.billPhoto = null; }
+    if (draft.fixOf) trip.fixOf = draft.fixOf;
+    if (pt) {
+      trip.plannedDestination = pt.plannedDestination || '';
+      if (!trip.endPlace && pt.plannedDestination) trip.endPlace = pt.plannedDestination; // planned used only when GPS/typed end is empty
+    }
     if (pt && pt.local) { // v13: offline-started trip: send the opening facts too, in case the server copy is missing
-      trip.openingOdo = pt.openingOdo; trip.startPlace = trip.startPlace || pt.startLocation; trip.endPlace = trip.endPlace || pt.destination;
+      trip.openingOdo = pt.openingOdo; trip.startPlace = trip.startPlace || pt.startLocation; trip.endPlace = trip.endPlace || pt.plannedDestination || pt.destination;
       trip.startClientId = pt.clientId;
     }
+    if (own && pt) {
+      var oc = T19 ? T19.closingCheck(pt.openingOdo, draft.closingOdo, 1000) : { ok: true };
+      if (oc.reason === 'empty') { toast(T('need_closing_odo')); return; }
+      if (oc.reason === 'low') { toast(T('odo_low')); return; }
+      if (!(draft.closingPhoto && (draft.closingPhoto.url || draft.closingPhoto.dataUrl))) { toast(T('need_closing_photo')); return; }
+    }
+    if (/^(Auto|Taxi)$/.test(draft.mode) && draft.billAttachment) {
+      trip.billAttachment = draft.billAttachment.url ? { url: draft.billAttachment.url, id: draft.billAttachment.id } : { dataUrl: draft.billAttachment.dataUrl, name: draft.billAttachment.name };
+    }
     var btn = $('submitTrip'); if (btn) { btn.disabled = true; btn.textContent = T('getting_gps_btn'); }
-    getGps().then(function (g) {
-      trip.endGps = g; trip.startGps = draft.startGps || (B.pendingTrip && B.pendingTrip.startGps) || g;
+    // Bike/Car: end GPS required (as before). Other modes: silent, never blocks End.
+    (own ? getGps() : silentGps(10000).then(function (g) { return g || draft.endGpsLive || null; })).then(function (g) {
+      trip.endGps = g || draft.endGpsLive || null; trip.startGps = draft.startGps || (B.pendingTrip && B.pendingTrip.startGps) || draft.oneStartGps || g || null;
       if (btn) btn.textContent = T('saving');
       return maybeSaveCustomer().then(function () { return sendOrQueue('submitTrip', { action: 'submitTrip', clientId: trip.clientId, trip: trip }); });
     }).then(function (res) {
       if (btn) { btn.disabled = false; btn.textContent = T('submit_trip'); }
       var r = res.result || res;
       if (r && r.ok) {
+        if (trip.fixOf) VenusSync.resolveFix(trip.fixOf).catch(function () {});
         B.pendingTrip = null; draft = {}; VenusDB.set('localTrip', null); B.todayTripCount = r.todayTripCount || (B.todayTripCount || 0) + 1;
         toast(T('saved_amt', { a: inr(r.charge) }) + (r.flags && r.flags.length ? ' · ' + r.flags.map(flagL).join(', ') : ''));
         go('home'); boot();
@@ -1674,13 +2523,13 @@
     };
   }
   function applyNavLabels() {
-    var map = { home: ['🏠', 'nav_today'], trip: ['➕', 'nav_trip'], queue: ['📤', 'nav_queue'], day: ['📊', 'nav_summary'], reports: ['📈', 'nav_reports'] };
+    var map = { home: ['🏠', 'nav_today'], trip: ['➕', 'nav_trip'], day: ['📊', 'nav_summary'], reports: ['📈', 'nav_reports'] };
     Array.prototype.forEach.call(document.querySelectorAll('.nav button[data-go]'), function (b) {
       var m = map[b.getAttribute('data-go')]; if (!m) return;
       b.innerHTML = '<span>' + m[0] + '</span>' + TE(m[1]);
     });
     var tg = document.querySelector('header p, .top p'); if (tg) tg.textContent = T('app_tagline');
-    if (lastBadge) window.VenusApp.setSyncBadge(lastBadge[0], lastBadge[1]);
+    if (lastBadge) window.VenusApp.setSyncBadge(lastBadge[0], lastBadge[1], lastBadge[2]);
   }
   function prettyDate(iso) {
     try {
@@ -1884,16 +2733,17 @@
     if (!app.firstElementChild || /muted/.test(app.firstElementChild.className)) app.innerHTML = '<div class="card muted">' + TE('loading') + '</div>';
   } catch (e) {}
   route = 'welcome'; // v12: welcome screen after the splash on every open
-  try { history.replaceState(null, '', location.pathname + location.search + '#welcome'); } catch (e) {}
+  try { history.replaceState({ venus: 1, route: 'welcome', depth: 0 }, '', location.pathname + location.search + '#welcome'); } catch (e) {}
   requestPersistentStorage();
   var splashAt = Date.now();
-  readLink().then(loadProfile).then(boot).then(function () { VenusSync.start(); VenusSync.run(); refreshLocal(); checkUpdate(); tripKeepAlive(); })
+  // v19: the sync runner starts as soon as a login exists (not only after a successful bootstrap - an app opened offline syncs too)
+  readLink().then(loadProfile).then(function () { try { if (VenusAPI.hasLogin()) VenusSync.start(); } catch (e) {} }).then(boot).then(function () { VenusSync.start(); refreshLocal(); checkUpdate(); tripKeepAlive(); })
     .catch(function () {}).then(function () { setTimeout(hideSplash, Math.max(0, 900 - (Date.now() - splashAt))); });
   setTimeout(hideSplash, 6000);
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') { VenusSync.run(); refreshLocal(); checkUpdate(); tripKeepAlive(); }
+    if (document.visibilityState === 'visible') { VenusSync.run({ force: true }); refreshLocal(); checkUpdate(); tripKeepAlive(); }
   });
-  window.addEventListener('pageshow', function () { VenusSync.run(); });
+  window.addEventListener('pageshow', function () { VenusSync.run({ force: true }); });
   setInterval(checkUpdate, 15 * 60000);
   setInterval(tripKeepAlive, 5 * 60000); // v17: midnight rollover check + last-known location while a trip is open
 })();

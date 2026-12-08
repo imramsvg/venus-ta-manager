@@ -162,6 +162,10 @@
   function post(body, opts) {
     opts = opts || {};
     body = body || {};
+    // v19: every API call counts for the global loader (shown after 150 ms, hidden when the last one ends)
+    var counted = false;
+    if (w.VenusLoader && !opts.silentLoader) { counted = true; w.VenusLoader.begin(); }
+    var done = function (x) { if (counted) { counted = false; w.VenusLoader.end(); } return x; };
     return ensureSession().catch(function () { return null; }).then(function () {
       var b = Object.assign({}, body, { userAgent: (navigator.userAgent || '').slice(0, 180) });
       if (S && S.dt) b.dt = S.dt;
@@ -180,7 +184,7 @@
         }
         return res;
       });
-    });
+    }).then(done, function (e) { done(); throw e; });
   }
   /** v15: save the language on the account (Employees 'language' column) so a new phone and the daily reminder use it.
    *  Without a login (or offline) the choice stays marked "unsynced" on this phone and is sent after the next login. */

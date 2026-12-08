@@ -1232,6 +1232,7 @@
       '<div class="kpi brk-kpi"><div><b>' + inr(tot.spend) + '</b><span class="hint">' + t('brk_total_spend') + '</span></div><div><b>' + inr(tot.companyPaid) + '</b><span class="hint">' + t('brk_company_paid') + '</span></div><div><b>' + inr(tot.claimable) + '</b><span class="hint">' + t('brk_total_claim') + '</span></div></div>' +
       (r.dayStatus ? '<div class="brk-day">' + t('brk_day_status') + ': <span class="pill ' + pill(r.dayStatusGroup) + '">' + esc(lab('stat_', r.dayStatus, code)) + '</span>' +
         (r.approval && r.approval.approved !== '' && r.approval.approved != null && (r.approval.status === 'PARTIAL' || Number(r.approval.minus) > 0) ? ' · ' + t('brk_approved_amt', { a: r.approval.approved, m: r.approval.minus || 0 }) : '') + '</div>' : '') +
+      (r.petrolWithKm && !r.self ? petrolKmChip(true, code) : '') +
       '</div>' + routeCardsHtml(r.routes, code, r.distance, false) +
       (lines.length ? lines.map(function (x) {
         var o = x.odo;
@@ -1246,6 +1247,7 @@
           (x.distance ? '<div class="hint brk-dist">' + kmText(x.distance.km, code) + '</div>' : '') + '<div class="brk-grid"><span>' + t('brk_who_paid') + '</span><b class="brk-payer">' + esc(payerLabel(x.payer, code)) + '</b>' +
           '<span>' + t('brk_amount') + '</span><b>' + inr(x.amount) + '</b><span>' + t('brk_claimable') + '</span><b>' + inr(x.claim) + '</b>' +
           '<span>' + t('brk_status') + '</span><b><span class="pill ' + pill(x.statusGroup) + '">' + esc(lab('stat_', x.status, code)) + '</span></b></div>' +
+          (x.petrolWithKm && !r.self ? petrolKmChip(true, code) : '') +
           ((o && o.flags) || x.flags ? '<div class="hint">⚠ ' + t('brk_flags') + ': ' + esc((o && o.flags) || x.flags) + '</div>' : '') +
           (x.source && x.source !== 'NORMAL' ? '<div class="hint">🏢 ' + t('brk_admin_entry') + '</div>' : '') +
           (x.payer && x.payer.infoOnly ? '<div class="hint">' + t('brk_info_only') + '</div>' : '') + '</div>';
@@ -1896,13 +1898,15 @@
   }
 
   // ---------- approvals with allowable / partial / reject (reason mandatory) / final after justification ----------
+  /** v19.1: soft-flag chip for approvers (Bike/Car km + Petrol/EV same day). Admin screens are English. */
+  function petrolKmChip(on, code) { return on ? '<div class="pk-chip" role="note">' + esc(code ? I.t('petrol_km_warn', null, code) : '⚠️ Bike/Car km + Petrol same day – check') + '</div>' : ''; }
   function approvalItem(x) {
     var pend = /^PENDING/.test(x.status), just = x.status === 'JUSTIFIED';
     var over = x.allowable != null && x.dayTotal != null && Number(x.allowable) < Number(x.dayTotal);
     return '<div class="item" data-apid="' + esc(x.id) + '" style="display:block"><div style="display:flex;justify-content:space-between"><div><b>' + esc(x.name) + '</b><small>' + esc(x.date) + ' · claimed ' + inr(x.dayTotal != null ? x.dayTotal : x.total) +
       (x.allowable != null ? ' · allowable ' + inr(x.allowable) + (over ? ' · <b style="color:#b91c1c">minus ' + inr(x.minusIfAllowable) + '</b>' : '') : '') + '</small></div>' +
       '<span class="pill ' + (/APPROVED/.test(x.status) ? 'ok' : /REJECT|PARTIAL/.test(x.status) ? 'bad' : 'warn') + '">' + esc(x.status) + '</span></div>' +
-      '<div><a class="brk-ph" href="#brk/' + esc(x.date) + '/' + encodeURIComponent(x.email || '') + '" data-billday="1">🧾 bill</a></div>' +
+      '<div><a class="brk-ph" href="#brk/' + esc(x.date) + '/' + encodeURIComponent(x.email || '') + '" data-billday="1">🧾 bill</a></div>' + petrolKmChip(x.petrolWithKm) +
       (x.reason ? '<small>Reason: ' + esc(x.reason) + '</small>' : '') + (x.justification ? '<small>Justification: ' + esc(x.justification) + '</small>' : '') +
       (pend ? '<label class="f"><span>Reason (required for partial / reject)</span><input data-r="' + esc(x.id) + '"></label>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + (over ? '' : '<button ' + small('lime') + ' data-d="approve" data-id="' + esc(x.id) + '">✓ Approve</button>') +
@@ -1973,7 +1977,7 @@
         '<div class="card"><h2>Engineers</h2><div class="chips">' + r.engineers.map(function (e) { return '<button class="chip chip-av" data-eng="' + esc(e.email) + '">' + avatarHtml(e.name, e.email, (r.thumbs || {})[e.email], 26) + ' ' + esc(e.name) + '</button>'; }).join('') + '</div></div>' +
         '<div class="card"><h2>All uploads (' + r.uploads.length + (r.truncated ? '+' : '') + ')</h2><div class="list">' + r.uploads.map(function (u) {
           return '<div class="item"><div style="display:flex;gap:8px;align-items:flex-start">' + avatarHtml(u.name, u.email, (r.thumbs || {})[u.email], 30) + '<div><b>' + esc(u.name) + ' · ' + esc(u.type) + '</b><small>' + esc(u.date) + ' ' + esc(hhmm(u.at)) + ' · ' + esc([u.from, u.to].filter(Boolean).join(' → ')) +
-            (u.source && u.source !== 'NORMAL' ? ' · <b>' + esc(u.source) + '</b>' : '') + (u.flags ? ' · ⚠ ' + esc(u.flags) : '') + (u.bill ? ' · <a href="' + esc(u.bill) + '" target="_blank">bill</a>' : '') + '</small></div></div>' +
+            (u.source && u.source !== 'NORMAL' ? ' · <b>' + esc(u.source) + '</b>' : '') + (u.flags ? ' · ⚠ ' + esc(u.flags) : '') + (u.bill ? ' · <a href="' + esc(u.bill) + '" target="_blank">bill</a>' : '') + '</small>' + petrolKmChip(u.petrolWithKm) + '</div></div>' +
             '<div style="text-align:right"><b>' + inr(u.claim) + '</b><br><small>' + esc(u.payMode || '') + '</small><span class="pill">' + esc(u.status) + '</span></div></div>';
         }).join('') + '</div></div>';
       $('dGo').onclick = function () { B._dashFrom = $('dF').value; B._dashTo = $('dT').value; viewDash(); };

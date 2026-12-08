@@ -315,3 +315,5 @@ main{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
 .tk-form { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e2e8f0; }
 .sync { pointer-events: none; user-select: none; }
 @media (max-width: 380px) { .company-field small { display: none; } }
+/* v19.1: soft-flag chip (Bike/Car km + Petrol same day) for approvers */
+.pk-chip { display:inline-block; margin-top:6px; padding:4px 8px; border-radius:999px; background:#fff4e5; color:#9a3412; border:1px solid #fdba74; font-size:13px; font-weight:600; line-height:1.3; }

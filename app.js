@@ -1483,7 +1483,7 @@
         '<h2 style="margin-top:16px">' + (sup ? 'Add / edit' : 'Edit') + '</h2>' +
         '<div class="hint">' + (sup ? 'Only you (super admin) can add employees, set their Gmail, manager, role and blocks. Login is only with the assigned Gmail (Google check on a new phone). Block/unblock and limits are in “Advances, EV, DA…”.' : 'Admins can edit only the name, designation and reminders of existing engineers. Adding people, Gmail/email, manager assignment, role and blocks: Ramachandran (super admin) only.') + '</div>' +
         '<label class="f"><span>Name</span><input id="en"></label><label class="f"><span>Email (Gmail — the login)</span><input id="ee" type="email"></label>' +
-        '<label class="f"><span>Designation</span><input id="ed"></label>' +
+        '<label class="f"><span>Designation</span><select id="ed"><option value="">(keep / choose)</option>' + (r.designations || []).map(function (d) { return '<option value="' + esc(d) + '">' + esc(d) + '</option>'; }).join('') + '</select></label>' +
         (sup ? '<label class="f"><span>Role</span><select id="er"><option value="">(keep / engineer)</option><option value="service_engineer">Service Engineer</option><option value="service_manager">Service Manager</option><option value="accounts">Accounts</option><option value="technical_head">Technical Head</option></select></label>' : '') +
         (sup ? '<label class="f"><span>Manager email</span><input id="eman"></label>' : '') +
         '<button class="btn lime" id="esave" style="margin-top:12px">Save employee</button>' +

@@ -1,1 +1,1 @@
-{"version": "pwa-v19.1", "released": "2026-12-08", "notes": "v19.1: soft flag PETROL_WITH_KM - when the same engineer has Bike/Car km and a Petrol/EV claim on the same day, approvers see \"Bike/Car km + Petrol same day - check\" (no block). Includes all of v19."}
+{"version": "pwa-v19.2", "released": "2026-12-11", "notes": "v19.2: official designation list (19 values) in the Employees Add/edit form dropdown; adminSaveEmployee rejects designations not on the list; existing off-list designations keep working. Includes all of v19.1."}

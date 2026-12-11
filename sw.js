@@ -1,5 +1,5 @@
 /* Venus PWA service worker — cache the app shell, never cache the Apps Script API. */
-var CACHE = 'venus-pwa-v19.1'; // v19: back-navigation fix, Venus reticle loader, notifications, approvals feedback, trip GPS flow, in-app PDF viewer
+var CACHE = 'venus-pwa-v19.2'; // v19: back-navigation fix, Venus reticle loader, notifications, approvals feedback, trip GPS flow, in-app PDF viewer
 var SHELL = ['./', './index.html', './styles.css', './config.js', './api.js', './db.js', './sync.js', './camera.js', './i18n.js', './loader.js', './trip19.js', './pdfview.js', './app.js',
   './manifest.webmanifest', './icons/icon-192.svg', './icons/icon-512.svg', './icons/apple-touch-icon.svg', './icons/logo.svg'];
 self.addEventListener('install', function (e) {
